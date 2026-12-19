@@ -216,7 +216,7 @@ Set these on the publishing repository:
 | `PIPELINE_PROVIDERS_YAML` | Full contents of ignored `config/providers.yaml`; preferred for production because it preserves the exact provider mode and image settings |
 | `ANTHROPIC_API_KEY` | LLM/proxy API key, also used by the fallback generated provider config |
 | `ANTHROPIC_API_BASE` | OpenAI-compatible proxy base URL when used |
-| `TWITTERAPI_IO_KEY` | Optional Twitter/X collection |
+| `TWITTERAPI_IO_KEY` | Legacy Twitter/X collection (service discontinued) |
 | `SOCIALDATA_API_KEY` | Optional backup for individual accounts TwitterAPI.io could not recover. `SOCIALDATA_MAX_CALLS` caps requests per run (default 40 including retries, 0 disables). |
 | `SCRAPECREATORS_API_KEY` | Reddit collection via the ScrapeCreators API (replaces the dead free Reddit `.json` endpoint); required for Reddit data |
 | `REDDIT_PROXY_URL` | Legacy proxy for direct Reddit requests; no longer used by the Reddit gatherer (ScrapeCreators has its own routing) |
@@ -386,7 +386,9 @@ export SCRAPECREATORS_API_KEY="your-key-here"  # For Reddit collection
 |----------|-------------|----------|
 | `ANTHROPIC_API_KEY` | Anthropic API key | Yes |
 | `GOOGLE_API_KEY` | Google AI API key | No (hero images) |
-| `TWITTERAPI_IO_KEY` | TwitterAPI.io key ($0.15/1000 tweets) | No |
+| `TWITTERAPI_IO_KEY` | Legacy key. [TwitterAPI.io has shut down](https://twitterapi.io/). | No |
+| `TWITTER_PROVIDER` | Defaults to `twitterapi`. Set `blipbird` in the collector process to opt into paid X reads. | No |
+| `BLIPBIRD_API_KEY` | Separate key for `blipbird`. Search, timeline and profile rows are counted before filtering. The legacy admin balance probe is unchanged. | No |
 | `SCRAPECREATORS_API_KEY` | ScrapeCreators key for Reddit (~$0.99/1000 calls) | For Reddit |
 | `REDDIT_PROXY_URL` | Legacy; no longer used for Reddit (ScrapeCreators has its own routing) | No |
 | `REDDIT_USER_AGENT` | User-Agent for Reddit requests | No |
@@ -451,7 +453,7 @@ Edit files in `config/`:
 |-------------|-------------|--------|
 | RSS feeds | `rss_feeds.txt` | One URL per line |
 | Research blogs | `research_feeds.txt` | LessWrong, AI Alignment Forum URLs |
-| Twitter | `twitter_accounts.txt` | Usernames (requires TWITTERAPI_IO_KEY) |
+| Twitter | `twitter_accounts.txt` | Usernames (requires the selected provider’s key) |
 | Bluesky | `bluesky_accounts.txt` | Handles (e.g., `karpathy.bsky.social`) |
 | Mastodon | `mastodon_accounts.txt` | Full addresses (e.g., `user@mastodon.social`) |
 | Reddit | `reddit_subreddits.txt` | Subreddit names |

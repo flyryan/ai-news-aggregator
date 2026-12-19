@@ -27,6 +27,50 @@ def page(tweet_id, cursor=None):
 
 
 class TwitterRecoveryTests(unittest.TestCase):
+    def test_selected_provider_keeps_its_key_and_counts_raw_search_rows(self):
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, {'BLIPBIRD_API_KEY': 'new'}, clear=True), \
+                patch.object(social, 'TWITTER_PROVIDER', 'blipbird'), \
+                patch.object(social, 'TWITTERAPI_IO_KEY', 'legacy'), \
+                patch('agents.cost_tracker.get_tracker') as tracker:
+            g = SocialGatherer(config_dir=tmp, data_dir=tmp, target_date='2026-11-21')
+            g.twitter_users = ['someone']
+            with patch.object(requests.adapters.HTTPAdapter, 'send',
+                              side_effect=[page('a', 'next'), page('a')]) as send, \
+                    patch.object(social.time, 'sleep'):
+                self.assertEqual([item.content for item in g._collect_twitter()], ['a'])
+            self.assertEqual(send.call_count, 2)  # no legacy balance probe
+            for call in send.call_args_list:
+                request = call.args[0]
+                self.assertEqual(request.url.split('?')[0],
+                                 'https://api.blipbird.com/twitter/tweet/advanced_search')
+                self.assertEqual(request.headers['X-API-Key'], 'new')
+            self.assertIn('cursor=next', send.call_args.args[0].url)
+            usage = tracker.return_value.record_external_api.call_args
+            self.assertEqual(usage.args[0], 'Blipbird (Twitter)')
+            self.assertEqual(usage.kwargs['est_cost_usd'], 0.0006)
+            self.assertIsNone(usage.kwargs['balance_usd'])
+
+    def test_recovery_timeline_and_profile_use_their_own_rates(self):
+        responses = [page('a', 'next'), response(503), response(503), response(503),
+                     response(200, {'status': 'success', 'data': {'id': '42'}}),
+                     response(200, {'status': 'success', 'tweets': [{'id': 'b'}, {'id': 'c'}],
+                                    'has_next_page': False})]
+        with patch.object(social, 'TWITTER_PROVIDER', 'blipbird'), \
+                patch.dict(os.environ, {'BLIPBIRD_API_KEY': 'new'}), \
+                patch('agents.cost_tracker.get_tracker') as tracker:
+            g, _, get, _ = self.pull(responses, queries=('from:alice',))
+        self.assertEqual(g._twitter_profiles_read, 1)
+        self.assertEqual(g._twitter_tweets_billed, 3)
+        self.assertEqual(get.call_args.args[0], '/twitter/user/tweet_timeline')
+        usage = tracker.return_value.record_external_api.call_args
+        self.assertEqual(usage.kwargs['est_cost_usd'], round((0.30 + 2 * 0.15 + 0.18) / 1000, 4))
+
+    def test_selected_provider_does_not_borrow_the_legacy_key(self):
+        with patch.dict(os.environ, {}, clear=True), \
+                patch.object(social, 'TWITTER_PROVIDER', 'blipbird'), \
+                patch.object(social, 'TWITTERAPI_IO_KEY', 'legacy'):
+            self.assertFalse(social._twitter_key())
+
     def test_search_retry_and_balance_bypass_pipeline_proxy(self):
         proxy = 'socks5h://127.0.0.1:19876'
         with TemporaryDirectory() as tmp, patch.dict(os.environ, {
