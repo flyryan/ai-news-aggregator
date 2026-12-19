@@ -1,7 +1,7 @@
 """
 Social Gatherer - Collects posts from Twitter, Bluesky, and Mastodon.
 
-Twitter uses TwitterAPI.io (paid).
+Twitter uses the selected paid data provider.
 Bluesky and Mastodon use their free public APIs.
 """
 
@@ -29,7 +29,8 @@ logger = logging.getLogger(__name__)
 
 DIRECT_MASTODON_HOSTS = {'mastodon.social', 'dair-community.social'}
 
-# TwitterAPI.io configuration
+# Twitter data provider. Never reuse a key on a different host.
+TWITTER_PROVIDER = os.getenv('TWITTER_PROVIDER', 'twitterapi').strip().lower()
 TWITTERAPI_IO_KEY = os.getenv('TWITTERAPI_IO_KEY', '')
 TWITTERAPI_IO_BASE = "https://api.twitterapi.io"
 # TwitterAPI.io rejects an advanced_search query longer than this with HTTP 400
@@ -47,9 +48,18 @@ TWITTER_TIMELINE_TIME_LIMIT = 20 * 60
 _TWITTER_HANDLE_RE = re.compile(r'[A-Za-z0-9_]{1,15}')
 
 
+def _twitter_key() -> str:
+    if TWITTER_PROVIDER == 'blipbird':
+        return os.getenv('BLIPBIRD_API_KEY', '').strip()
+    if TWITTER_PROVIDER == 'twitterapi':
+        return TWITTERAPI_IO_KEY
+    return ''
+
+
 def _twitter_get(path: str, **kwargs) -> requests.Response:
     """Send one budgeted Twitter search attempt."""
-    return routed_get(f"{TWITTERAPI_IO_BASE}{path}", **kwargs)
+    base = "https://api.blipbird.com" if TWITTER_PROVIDER == 'blipbird' else TWITTERAPI_IO_BASE
+    return routed_get(f"{base}{path}", allow_redirects=False, **kwargs)
 
 
 def build_twitter_queries(
@@ -124,9 +134,10 @@ class SocialGatherer(BaseGatherer):
             'mastodon': {'status': 'pending', 'count': 0, 'error': None},
         }
 
-        # TwitterAPI.io usage accounting (surfaced in the end-of-run cost summary)
+        # Twitter usage accounting (surfaced in the end-of-run cost summary)
         self._twitter_calls = 0          # search and timeline HTTP attempts, including retries
         self._twitter_tweets_billed = 0  # raw tweets returned (TwitterAPI.io bills per tweet)
+        self._twitter_search_rows = 0
         self._twitter_lock = Lock()
         self._timeline_calls = 0
         self._twitter_profiles_read = 0
@@ -188,9 +199,9 @@ class SocialGatherer(BaseGatherer):
         loop = asyncio.get_event_loop()
 
         # Mark skipped platforms
-        if not self.twitter_users or not TWITTERAPI_IO_KEY:
+        if not self.twitter_users or not _twitter_key():
             self.collection_status['twitter']['status'] = 'skipped'
-            self.collection_status['twitter']['error'] = 'No API key' if not TWITTERAPI_IO_KEY else 'No accounts configured'
+            self.collection_status['twitter']['error'] = 'No API key' if not _twitter_key() else 'No accounts configured'
         if not self.bluesky_handles:
             self.collection_status['bluesky']['status'] = 'skipped'
             self.collection_status['bluesky']['error'] = 'No accounts configured'
@@ -219,7 +230,7 @@ class SocialGatherer(BaseGatherer):
                 return run
 
             # Twitter collection
-            if self.twitter_users and TWITTERAPI_IO_KEY:
+            if self.twitter_users and _twitter_key():
                 tasks.append(loop.run_in_executor(executor, timed('twitter', self._collect_twitter)))
 
             # Bluesky collection
@@ -268,9 +279,9 @@ class SocialGatherer(BaseGatherer):
     # ========== TWITTER COLLECTION ==========
 
     def _collect_twitter(self) -> List[CollectedItem]:
-        """Collect tweets from configured users via TwitterAPI.io."""
-        if not TWITTERAPI_IO_KEY:
-            logger.warning("TwitterAPI.io key not configured - skipping Twitter")
+        """Collect tweets from the configured Twitter accounts."""
+        if not _twitter_key():
+            logger.warning("Twitter provider or matching key not configured - skipping Twitter")
             self.collection_status['twitter']['status'] = 'skipped'
             self.collection_status['twitter']['error'] = 'No API key'
             return []
@@ -295,7 +306,7 @@ class SocialGatherer(BaseGatherer):
             self.collection_status['twitter']['error'] = str(e)
             logger.error(f"Twitter collection failed: {e}")
 
-        # Surface TwitterAPI.io usage + balance in the end-of-run cost summary.
+        # Surface Twitter usage + balance in the end-of-run cost summary.
         try:
             from ..cost_tracker import get_tracker
             if self._socialdata and self._socialdata.calls:
@@ -306,27 +317,33 @@ class SocialGatherer(BaseGatherer):
                     note=f"{backup.profiles} profiles read",
                 )
             balance = self._fetch_twitter_balance()
-            # TwitterAPI.io bills ~$0.15 / 1000 tweets; credits are $1 / 100,000 units.
+            provider = "Blipbird" if TWITTER_PROVIDER == 'blipbird' else "TwitterAPI.io"
+            # Per 1,000 rows, before local filtering. Only search has a different rate.
+            search_rate = 0.30 if TWITTER_PROVIDER == 'blipbird' else 0.15
+            timeline_rows = self._twitter_tweets_billed - self._twitter_search_rows
+            cost = (self._twitter_search_rows * search_rate + timeline_rows * 0.15
+                    + self._twitter_profiles_read * 0.18) / 1000
             logger.info(
-                f"TwitterAPI.io usage: {self._twitter_calls} calls, "
+                f"{provider} usage: {self._twitter_calls} calls, "
                 f"{self._twitter_tweets_billed} tweets billed; recharge_credits={balance}"
             )
             get_tracker().record_external_api(
-                "TwitterAPI.io (Twitter)",
+                f"{provider} (Twitter)",
                 calls=self._twitter_calls,
                 items=self._twitter_tweets_billed,
                 balance=balance,
                 balance_usd=(balance / 100000) if balance is not None else None,
-                est_cost_usd=round((self._twitter_tweets_billed * 0.15 + self._twitter_profiles_read * 0.18) / 1000, 4),
+                est_cost_usd=round(cost, 4),
             )
         except Exception as e:  # never let reporting break collection
-            logger.debug(f"Could not record TwitterAPI.io usage: {e}")
+            logger.debug(f"Could not record Twitter usage: {e}")
 
         return all_tweets
 
     def _fetch_twitter_balance(self) -> Optional[int]:
         """Best-effort TwitterAPI.io recharge-credit balance (free /oapi/my/info endpoint)."""
-        if not TWITTERAPI_IO_KEY:
+        # The credit conversion below is specific to TwitterAPI.io.
+        if TWITTER_PROVIDER != 'twitterapi' or not TWITTERAPI_IO_KEY:
             return None
         try:
             resp = get_with_retry(
@@ -390,6 +407,8 @@ class SocialGatherer(BaseGatherer):
                     error_type = TwitterSearchUnavailable
             else:
                 data = response.json()
+                if not handle and data.get('status') == 'error':
+                    raise TwitterPageError("search provider reported an error")
                 logger.info("%s completed on attempt %d in %.1fs", label, attempt, time.monotonic() - started)
                 if attempt > 1 and not handle:
                     row = self.collection_status['twitter']
@@ -527,7 +546,7 @@ class SocialGatherer(BaseGatherer):
         chunks = build_twitter_queries(usernames, since_date, until_date)
 
         headers = {
-            "X-API-Key": TWITTERAPI_IO_KEY,
+            "X-API-Key": _twitter_key(),
             "Content-Type": "application/json"
         }
 
@@ -561,7 +580,7 @@ class SocialGatherer(BaseGatherer):
                         if not tweets_data:
                             break
 
-                        # TwitterAPI.io bills per tweet returned.
+                        self._twitter_search_rows += len(tweets_data)
                         self._twitter_tweets_billed += len(tweets_data)
 
                         for tweet_data in tweets_data:
