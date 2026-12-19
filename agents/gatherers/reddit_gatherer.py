@@ -55,7 +55,7 @@ REDDIT_USER_AGENT = os.getenv("REDDIT_USER_AGENT", "AI-News-Aggregator/1.0")
 
 # Tunables (all env-overridable)
 REDDIT_SORT = os.getenv("REDDIT_SORT", "new")
-REDDIT_MAX_PAGES = _env_int("REDDIT_MAX_PAGES", 20, minimum=1)
+REDDIT_MAX_PAGES = _env_int("REDDIT_MAX_PAGES", 40, minimum=1)
 REDDIT_BODY_TOP_N = _env_int("REDDIT_BODY_TOP_N", 12, minimum=0)
 REDDIT_MIN_COMMENTS_FOR_DIGEST = _env_int("REDDIT_MIN_COMMENTS_FOR_DIGEST", 8, minimum=0)
 REDDIT_CREDIT_BUDGET = _env_int("REDDIT_CREDIT_BUDGET", 600, minimum=1)

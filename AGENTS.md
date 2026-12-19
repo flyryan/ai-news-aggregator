@@ -277,7 +277,7 @@ SCRAPECREATORS_API_KEY # ScrapeCreators API key for Reddit collection (required 
 SCRAPECREATORS_BASE   # ScrapeCreators base URL (default: https://api.scrapecreators.com)
 SCRAPECREATORS_PROXY_URL # Optional primary proxy for ScrapeCreators; default direct
 REDDIT_SORT           # Reddit listing sort: new|hot|top (default: new, window-bounded paging)
-REDDIT_MAX_PAGES      # Max listing pages per subreddit, safety cap (default: 20)
+REDDIT_MAX_PAGES      # Max listing pages per subreddit, safety cap (default: 40)
 REDDIT_BODY_TOP_N     # Top-scoring posts/sub to enrich with body+comments (default: 12)
 REDDIT_MIN_COMMENTS_FOR_DIGEST # Min comments before a link post gets a comment digest (default: 8)
 REDDIT_CREDIT_BUDGET  # Hard per-run ScrapeCreators call ceiling; aborts gracefully if hit (default: 600)
