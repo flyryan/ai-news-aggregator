@@ -2,6 +2,7 @@
 import json
 import logging
 from datetime import datetime, timezone
+from html import unescape
 from urllib.parse import urljoin
 from zoneinfo import ZoneInfo
 
@@ -9,6 +10,8 @@ from bs4 import BeautifulSoup
 from feedparser import FeedParserDict
 
 from scripts.source_egress import InvalidFeed, read_feed
+from ..base import step_label_for_url
+from ..html_text import html_to_text
 
 logger = logging.getLogger(__name__)
 EASTERN = ZoneInfo('America/New_York')
@@ -21,13 +24,54 @@ AWS_BLOG = 'https://aws.amazon.com/blogs/machine-learning/'
 AWS_FEED = AWS_BLOG + 'feed/'
 VERGE_AI = 'https://www.theverge.com/ai-artificial-intelligence'
 VERGE_FEED = 'https://www.theverge.com/rss/ai-artificial-intelligence/index.xml'
+VENTUREBEAT_FEED = 'https://feeds.feedburner.com/venturebeat/SZYF'
+TREND_FEED = 'https://feeds.feedburner.com/TrendMicroSimplySecurity'
+AI_NEWS_SITE = 'https://www.artificialintelligence-news.com/'
+AI_NEWS_FEED = AI_NEWS_SITE + 'wp-json/wp/v2/posts?per_page=20&_fields=link,title,excerpt,date_gmt'
 PUBLISHERS = {
     DECODER_FEED: 'The Decoder',
     TECHCRUNCH_FEED: 'TechCrunch AI',
     CMU_FEED: 'CMU ML',
     AWS_FEED: 'AWS Machine Learning',
     VERGE_FEED: 'The Verge AI',
+    AI_NEWS_FEED: 'AI News',
+    VENTUREBEAT_FEED: 'VentureBeat',
 }
+
+
+def feed_label(url):
+    """Keep historical host labels distinct when both feeds use FeedBurner."""
+    if url == VENTUREBEAT_FEED:
+        return 'venturebeat.com'
+    if url == TREND_FEED:
+        return 'feeds.trendmicro.com'
+    return step_label_for_url(url)
+
+
+def read_ai_news(response):
+    """Adapt the publisher's WordPress posts to the shared feed interface."""
+    try:
+        posts = response.json()
+        if not isinstance(posts, list):
+            raise InvalidFeed('Expected an AI News post list')
+        entries = []
+        for post in posts:
+            link = post['link']
+            title = unescape(post['title']['rendered']).strip()
+            if not link.startswith(AI_NEWS_SITE) or not title:
+                raise InvalidFeed('Invalid AI News article')
+            # WordPress date_gmt is UTC even when the ISO string has no offset.
+            date = datetime.fromisoformat(post['date_gmt'].replace('Z', '+00:00'))
+            if date.tzinfo is None:
+                date = date.replace(tzinfo=timezone.utc)
+            entries.append(FeedParserDict(
+                link=link, title=title, published_parsed=date.utctimetuple(),
+                summary=html_to_text(post['excerpt']['rendered']),
+            ))
+        pages = int(response.headers.get('X-WP-TotalPages', 0))
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
+        raise InvalidFeed('Invalid AI News posts response') from exc
+    return FeedParserDict(bozo=False, feed={'title': 'AI News'}, entries=entries, total_pages=pages)
 
 
 def eastern_date(stamp):
@@ -101,6 +145,8 @@ def _verge_archive(response):
 
 
 def _continuation(url, number, fetch):
+    if url == AI_NEWS_FEED:
+        return fetch(f'{url}&page={number}', read_ai_news)
     # Both HTML archives have different page sizes from RSS. Start at archive
     # page one to avoid gaps, keeping full RSS content for overlapping URLs.
     index = number - 1
@@ -153,8 +199,14 @@ def dated_entries(url, first_page, *, start_time, fetch, note_degradation, step)
 
         if not publisher or past_start:
             return
+        if url == AI_NEWS_FEED and page.total_pages and number >= page.total_pages:
+            return
         if len(seen) == before:
             reason = f'page {number} returned no new dated links'
+            break
+        if url == VENTUREBEAT_FEED:
+            # The syndication feed has a short rolling window and no paging.
+            reason = 'available feed did not reach the start of coverage'
             break
     else:
         reason = f'reached the {MAX_PAGES}-page limit'

@@ -14,10 +14,10 @@ import requests
 
 from scripts.source_egress import get_with_retry, read_feed
 
-from ..base import BaseGatherer, CollectedItem, deduplicate_items, step_label_for_url
+from ..base import BaseGatherer, CollectedItem, deduplicate_items
 from ..llm_client import AnthropicClient
 from .link_follower import LinkFollower
-from .rss_pagination import dated_entries
+from .rss_pagination import AI_NEWS_FEED, dated_entries, feed_label, read_ai_news
 
 logger = logging.getLogger(__name__)
 
@@ -138,7 +138,7 @@ class NewsGatherer(BaseGatherer):
 
             Labelled by host, never by URL -- see `step_label_for_url`.
             """
-            with self.time_step('news', step_label_for_url(getattr(spec, 'url', spec))) as step:
+            with self.time_step('news', feed_label(getattr(spec, 'url', spec))) as step:
                 try:
                     articles = self._fetch_feed(spec, raise_errors=True, step=step)
                 except Exception as e:
@@ -191,7 +191,7 @@ class NewsGatherer(BaseGatherer):
             return read(response)
 
         try:
-            feed = fetch(feed_url, read_feed)
+            feed = fetch(feed_url, read_ai_news if feed_url == AI_NEWS_FEED else read_feed)
 
             if feed.bozo:
                 # CharacterEncodingOverride is benign - feedparser handles it correctly

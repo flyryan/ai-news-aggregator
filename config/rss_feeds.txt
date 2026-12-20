@@ -5,12 +5,12 @@
 #   <url>  proxy=on  -> force routing through the proxy
 https://feeds.arstechnica.com/arstechnica/index
 https://www.wired.com/feed/tag/ai/latest/rss
-https://venturebeat.com/category/ai/feed/
+# The AI feed stopped updating in August. The general syndication feed
+# links directly to VentureBeat articles and goes through our relevance filter.
+https://feeds.feedburner.com/venturebeat/SZYF  proxy=off
 https://www.theguardian.com/technology/artificialintelligenceai/rss
-# artificialintelligence-news.com moved its feed from /feed/rss/ to /feed/
-# (old path 301s/403s), and the site drops connections from Mullvad exit IPs,
-# so this feed prefers the direct route (verified 2026-07-07).
-https://www.artificialintelligence-news.com/feed/  proxy=off
+# AI News redirects RSS to its HTML homepage. Read public WordPress posts.
+https://www.artificialintelligence-news.com/wp-json/wp/v2/posts?per_page=20&_fields=link,title,excerpt,date_gmt  proxy=off
 https://techcrunch.com/category/artificial-intelligence/feed/
 https://www.theverge.com/rss/ai-artificial-intelligence/index.xml
 https://www.technologyreview.com/topic/artificial-intelligence/feed/

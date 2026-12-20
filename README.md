@@ -471,8 +471,15 @@ the window, The Decoder, TechCrunch AI and CMU ML continue with WordPress
 archives for older articles. Archive entries use publisher excerpts, exclude
 Verge quick updates and keep the richer RSS entry when URLs overlap.
 
+AI News uses its public WordPress posts endpoint with 20 excerpts per page.
+VentureBeat and Trend Micro use their FeedBurner feeds and keep their original
+publisher labels in the replay. The VentureBeat feed covers all categories
+and has no continuation. A short window flags partial coverage. Trend Micro
+retains the research collector's AI relevance filter. All three sources try
+direct access first and can retry through the pipeline proxy.
+
 The collector reads at most 10 pages per paginated feed, including the initial
-RSS request. A failed continuation, repeated page or exhausted limit preserves
+request. A failed continuation, repeated page or exhausted limit preserves
 collected articles and flags partial coverage. Other feeds stay single-page.
 The publisher URLs and archive readers live in `agents/gatherers/rss_pagination.py`.
 

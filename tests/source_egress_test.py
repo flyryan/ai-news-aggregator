@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 import requests
 
 from admin_service import balances
-from agents.gatherers import reddit_gatherer, social_gatherer
+from agents.gatherers import reddit_gatherer, social_gatherer, rss_pagination as rss
 from agents.gatherers.arxiv_oai import ArxivOAIHarvester, OAI_BASE_URL
 from agents.gatherers.news_gatherer import NewsGatherer
 from agents.gatherers.research_gatherer import ResearchGatherer
@@ -84,7 +84,7 @@ class SourceEgressTests(unittest.TestCase):
         news = NewsGatherer(**self.args)
         research = ResearchGatherer(**self.args)
         for specs, fetch, host in [
-            (news.feed_specs, news._fetch_feed, 'www.artificialintelligence-news.com'),
+            (news.feed_specs, news._fetch_feed, 'feeds.feedburner.com'),
             (research.research_feed_specs, research._fetch_research_feed, 'bair.berkeley.edu'),
         ]:
             feed = next(s for s in specs if urlsplit(s.url).hostname == host)
@@ -97,6 +97,81 @@ class SourceEgressTests(unittest.TestCase):
             with self.assertRaises(requests.HTTPError):
                 fetch(feed, raise_errors=True)
             self.assertEqual(self.routes(), [None, PROXY])
+
+    def test_ai_news_retries_html_then_pages_from_direct_in_eastern_time(self):
+        news = NewsGatherer(**self.args)
+        spec, = [s for s in news.feed_specs if s.url == rss.AI_NEWS_FEED]
+        self.assertIs(spec.use_proxy, False)
+
+        def post(slug, date):
+            return {
+                'link': rss.AI_NEWS_SITE + 'news/' + slug + '/',
+                'date_gmt': date,
+                'title': {'rendered': 'R&#038;D update'},
+                'excerpt': {'rendered': '<p>A &amp; B</p>'},
+            }
+
+        late = post('late', '2026-11-21T04:59:59')
+        self.send.side_effect = [
+            response(200, b'<html>home page</html>'),
+            response(body=[post('new', '2026-11-21T05:00:00'), late]),
+            response(body=[late, post('old', '2026-11-20T04:59:59')]),
+        ]
+        items = news._fetch_feed(spec, raise_errors=True)
+        self.assertEqual(self.routes(), [None, PROXY, None])
+        self.assertEqual([c.args[0].url for c in self.send.call_args_list],
+                         [spec.url, spec.url, spec.url + '&page=2'])
+        article, = items
+        self.assertEqual(article.url, late['link'])
+        self.assertEqual(article.source, 'AI News')
+        self.assertEqual(article.title, 'R&D update')
+        self.assertEqual(article.content, 'A & B')
+        self.assertEqual(article.published, '2026-11-20T23:59:59')
+        self.assertIsNone(news.get_degradation())
+
+    def test_ai_news_rejects_error_objects_and_stops_at_last_page(self):
+        news = NewsGatherer(**self.args)
+        spec, = [s for s in news.feed_specs if s.url == rss.AI_NEWS_FEED]
+        self.send.return_value = response(body={'message': 'invalid request'})
+        with self.assertRaises(source_egress.InvalidFeed):
+            news._fetch_feed(spec, raise_errors=True)
+        self.assertEqual(self.routes(), [None, PROXY])
+        self.send.reset_mock()
+        self.send.return_value = response(body=[{
+            'link': rss.AI_NEWS_SITE + 'news/story/', 'date_gmt': '2026-11-20T12:00:00',
+            'title': {'rendered': 'Story'}, 'excerpt': {'rendered': 'Text'},
+        }])
+        self.send.return_value.headers['X-WP-TotalPages'] = '1'
+        self.assertEqual(len(news._fetch_feed(spec, raise_errors=True)), 1)
+        self.assertEqual(self.routes(), [None])
+        self.assertIsNone(news.get_degradation())
+
+    def test_venturebeat_retains_articles_and_warns_on_short_window(self):
+        news = NewsGatherer(**self.args)
+        spec, = [s for s in news.feed_specs if s.url == rss.VENTUREBEAT_FEED]
+        self.assertEqual(rss.feed_label(spec.url), 'venturebeat.com')
+        self.send.return_value = response(body=b"""
+            <rss version="2.0"><channel><title>VentureBeat</title>
+            <item><title>Model release</title><link>https://venturebeat.com/technology/model</link>
+            <pubDate>Fri, 20 Nov 2026 19:00:00 GMT</pubDate></item></channel></rss>""")
+        article, = news._fetch_feed(spec, raise_errors=True)
+        self.assertEqual(article.source, 'VentureBeat')
+        self.assertEqual(self.routes(), [None])
+        self.assertIn('VentureBeat', news.get_degradation())
+
+    def test_trend_syndication_keeps_ai_filter_and_publisher_label(self):
+        research = ResearchGatherer(**self.args)
+        spec, = [s for s in research.research_feed_specs if s.url == rss.TREND_FEED]
+        self.assertEqual(rss.feed_label(spec.url), 'feeds.trendmicro.com')
+        self.send.return_value = response(body=b"""
+            <rss version="2.0"><channel><title>Research</title>
+            <item><title>Malware report</title><link>https://www.trendmicro.com/one</link>
+            <pubDate>Fri, 20 Nov 2026 19:00:00 GMT</pubDate></item>
+            <item><title>Prompt injection</title><link>https://www.trendmicro.com/two</link>
+            <pubDate>Fri, 20 Nov 2026 20:00:00 GMT</pubDate></item></channel></rss>""")
+        item, = research._fetch_research_feed(spec, raise_errors=True)
+        self.assertEqual(item.title, 'Prompt injection')
+        self.assertEqual(self.routes(), [None])
 
     def test_bluesky_and_only_tested_mastodon_instances_prefer_direct(self):
         g = social_gatherer.SocialGatherer(**self.args)

@@ -27,10 +27,10 @@ import requests
 
 from scripts.source_egress import get_with_retry, read_feed, routed_get
 
-from ..base import BaseGatherer, CollectedItem, step_label_for_url
+from ..base import BaseGatherer, CollectedItem
 from ..html_text import html_to_text
 from .arxiv_oai import ArxivOAIHarvester
-from .rss_pagination import dated_entries
+from .rss_pagination import TREND_FEED, dated_entries, feed_label
 
 try:
     from scripts.lesswrong_cookie_fetch import DEFAULT_USER_AGENT as LESSWRONG_USER_AGENT
@@ -71,6 +71,7 @@ class ResearchGatherer(BaseGatherer):
     API_BASE = "https://export.arxiv.org/api/query"
     RSS_BASE = "https://rss.arxiv.org/rss"
     TREND_RESEARCH_FEED_MARKERS = (
+        TREND_FEED.lower(),
         'feeds.trendmicro.com/trendmicrosimplysecurity',
         'trend micro research'
     )
@@ -488,7 +489,7 @@ class ResearchGatherer(BaseGatherer):
 
             def fetch_timed(spec):
                 """One research feed, timed as its own replay step."""
-                with self.time_step('research_blogs', step_label_for_url(spec.url)) as step:
+                with self.time_step('research_blogs', feed_label(spec.url)) as step:
                     try:
                         posts = self._fetch_research_feed(spec, raise_errors=True, step=step)
                     except Exception as e:
