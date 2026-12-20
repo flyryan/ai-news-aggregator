@@ -7,26 +7,19 @@ Combines RSS collection with smart link following from social media posts.
 import asyncio
 import logging
 import os
-from datetime import datetime, timezone
 from typing import List, Optional
 from concurrent.futures import ThreadPoolExecutor
-from zoneinfo import ZoneInfo
 
-import feedparser
 import requests
-from dateutil import parser as date_parser
 
 from scripts.source_egress import get_with_retry, read_feed
 
 from ..base import BaseGatherer, CollectedItem, deduplicate_items, step_label_for_url
 from ..llm_client import AnthropicClient
 from .link_follower import LinkFollower
+from .rss_pagination import dated_entries
 
 logger = logging.getLogger(__name__)
-
-DECODER_FEED = "https://the-decoder.com/feed/"
-DECODER_MAX_PAGES = 10
-EASTERN = ZoneInfo("America/New_York")
 
 NEWS_USER_AGENT = os.getenv(
     "NEWS_USER_AGENT",
@@ -173,67 +166,6 @@ class NewsGatherer(BaseGatherer):
 
         return articles
 
-    def _read_feed_page(self, url, use_proxy):
-        if use_proxy is False:
-            return get_with_retry(url, session=self.direct_session, timeout=30, read=read_feed)
-        response = self.feed_session.get(url, timeout=30)
-        response.raise_for_status()
-        if url.split('?', 1)[0] == DECODER_FEED:
-            # An HTML challenge on a later page must not look like the end of the feed.
-            return read_feed(response)
-        return feedparser.parse(response.content, response_headers={
-            "content-type": response.headers.get("content-type", "")
-        })
-
-    def _decoder_entries(self, first_page, use_proxy, step):
-        """Walk The Decoder's newest-first WordPress feed, including late reruns."""
-        seen = set()
-        page = first_page
-        for number in range(1, DECODER_MAX_PAGES + 1):
-            if number > 1:
-                try:
-                    page = self._read_feed_page(f"{DECODER_FEED}?paged={number}", use_proxy)
-                except Exception as exc:
-                    reason = f"page {number} failed ({type(exc).__name__})"
-                    break
-            if not page.entries:
-                return
-
-            previous_count = len(seen)
-            past_start = False
-            for entry in page.entries:
-                stamp = entry.get('published_parsed') or entry.get('updated_parsed')
-                link = entry.get('link')
-                if not stamp or not link or link in seen:
-                    continue
-                # feedparser normalizes to UTC. The report window is Eastern wall time.
-                try:
-                    utc = datetime(*stamp[:6], tzinfo=timezone.utc)
-                    published = utc.astimezone(EASTERN).replace(tzinfo=None)
-                except (ValueError, OverflowError, TypeError):
-                    logger.warning("Skipping invalid date on The Decoder page %d", number)
-                    continue
-                seen.add(link)
-                if published < self.start_time:
-                    past_start = True
-                yield entry, published
-
-            # Finish the entire boundary page. A page of only newer posts still
-            # needs a follow-up, even when it contributed zero articles.
-            if past_start:
-                return
-            if len(seen) == previous_count:
-                reason = f"page {number} returned no new dated links"
-                break
-        else:
-            reason = f"reached the {DECODER_MAX_PAGES}-page limit"
-
-        message = f"The Decoder pagination incomplete: {reason}"
-        logger.warning(message)
-        self.note_degradation(message)
-        if step is not None:
-            step.status = 'partial'
-
     def _fetch_feed(self, feed, raise_errors: bool = False, *, step=None) -> List[CollectedItem]:
         """Fetch and parse a single RSS feed.
 
@@ -250,8 +182,16 @@ class NewsGatherer(BaseGatherer):
         # Accept either a FeedSpec or a plain URL for backward compatibility.
         feed_url = getattr(feed, 'url', feed)
         use_proxy = getattr(feed, 'use_proxy', None)
+
+        def fetch(url, read):
+            if use_proxy is False:
+                return get_with_retry(url, session=self.direct_session, timeout=30, read=read)
+            response = self.feed_session.get(url, timeout=30)
+            response.raise_for_status()
+            return read(response)
+
         try:
-            feed = self._read_feed_page(feed_url, use_proxy)
+            feed = fetch(feed_url, read_feed)
 
             if feed.bozo:
                 # CharacterEncodingOverride is benign - feedparser handles it correctly
@@ -263,17 +203,11 @@ class NewsGatherer(BaseGatherer):
 
             feed_title = feed.feed.get('title', 'Unknown Source')
 
-            if feed_url == DECODER_FEED:
-                entries = self._decoder_entries(feed, use_proxy, step)
-            else:
-                entries = ((entry, None) for entry in feed.entries)
-
-            for entry, pub_date in entries:
+            for entry, pub_date in dated_entries(
+                feed_url, feed, start_time=self.start_time, fetch=fetch,
+                note_degradation=self.note_degradation, step=step,
+            ):
                 try:
-                    pub_date = pub_date or self._parse_date(
-                        entry.get('published_parsed') or entry.get('updated_parsed')
-                    )
-
                     # Skip if outside date range
                     if not self.is_in_date_range(pub_date):
                         continue
@@ -324,25 +258,6 @@ class NewsGatherer(BaseGatherer):
             logger.error(f"Error fetching feed {feed_url}: {e}")
 
         return articles
-
-    def _parse_date(self, date_struct) -> datetime:
-        """Parse date from feedparser date structure."""
-        if not date_struct:
-            return datetime.now()
-
-        try:
-            # feedparser returns time.struct_time
-            if hasattr(date_struct, 'tm_year'):
-                return datetime(*date_struct[:6])
-
-            # Try parsing string
-            if isinstance(date_struct, str):
-                return date_parser.parse(date_struct)
-
-        except Exception as e:
-            logger.warning(f"Failed to parse date: {e}")
-
-        return datetime.now()
 
     def add_linked_article_urls(self, seen_urls: set):
         """

@@ -30,6 +30,7 @@ from scripts.source_egress import get_with_retry, read_feed, routed_get
 from ..base import BaseGatherer, CollectedItem, step_label_for_url
 from ..html_text import html_to_text
 from .arxiv_oai import ArxivOAIHarvester
+from .rss_pagination import dated_entries
 
 try:
     from scripts.lesswrong_cookie_fetch import DEFAULT_USER_AGENT as LESSWRONG_USER_AGENT
@@ -489,7 +490,7 @@ class ResearchGatherer(BaseGatherer):
                 """One research feed, timed as its own replay step."""
                 with self.time_step('research_blogs', step_label_for_url(spec.url)) as step:
                     try:
-                        posts = self._fetch_research_feed(spec, raise_errors=True)
+                        posts = self._fetch_research_feed(spec, raise_errors=True, step=step)
                     except Exception as e:
                         # Failed step, not an empty feed -- see `step_failure_reasons`.
                         logger.error(f"Error fetching research feed {spec.url}: {e}")
@@ -517,7 +518,7 @@ class ResearchGatherer(BaseGatherer):
         logger.info(f"Collected {len(all_posts)} posts from research blogs")
         return all_posts
 
-    def _fetch_research_feed(self, feed, raise_errors: bool = False) -> List[CollectedItem]:
+    def _fetch_research_feed(self, feed, raise_errors: bool = False, *, step=None) -> List[CollectedItem]:
         """Fetch and parse a research blog RSS feed.
 
         Accepts a FeedSpec (preferred) or a bare URL string. Feeds tagged
@@ -532,22 +533,18 @@ class ResearchGatherer(BaseGatherer):
         feed_url = getattr(feed, 'url', feed)
         use_proxy = getattr(feed, 'use_proxy', None)
 
-        try:
-            logger.debug(
-                f"Fetching research feed: {feed_url} "
-                f"(proxy={'direct' if use_proxy is False else 'default'})"
-            )
-            # Fetch with an explicit timeout (feedparser.parse(url) has none) so one
-            # unresponsive feed can't hang the gatherer. Mirrors _fetch_category_rss; a
-            # browser-ish UA avoids 403s from feeds like Nature.
-            headers = {'User-Agent': os.environ.get('NEWS_USER_AGENT') or LESSWRONG_USER_AGENT}
+        headers = {'User-Agent': os.environ.get('NEWS_USER_AGENT') or LESSWRONG_USER_AGENT}
+
+        def fetch(url, read):
             if use_proxy is False:
-                feed = get_with_retry(feed_url, session=self.direct_session, headers=headers,
-                                      timeout=RESEARCH_FEED_TIMEOUT, read=read_feed)
-            else:
-                response = requests.get(feed_url, headers=headers, timeout=RESEARCH_FEED_TIMEOUT)
-                response.raise_for_status()
-                feed = feedparser.parse(response.content)
+                return get_with_retry(url, session=self.direct_session, headers=headers,
+                                      timeout=RESEARCH_FEED_TIMEOUT, read=read)
+            response = requests.get(url, headers=headers, timeout=RESEARCH_FEED_TIMEOUT)
+            response.raise_for_status()
+            return read(response)
+
+        try:
+            feed = fetch(feed_url, read_feed)
 
             if feed.bozo:
                 # CharacterEncodingOverride is benign - feedparser handles it correctly
@@ -562,22 +559,11 @@ class ResearchGatherer(BaseGatherer):
             trend_filtered = 0
             trend_retained = 0
 
-            for entry in feed.entries:
+            for entry, pub_date in dated_entries(
+                feed_url, feed, start_time=self.start_time, fetch=fetch,
+                note_degradation=self.note_degradation, step=step,
+            ):
                 try:
-                    # Parse publication date
-                    pub_date = self._parse_feed_date(
-                        entry.get('published_parsed') or entry.get('updated_parsed')
-                    )
-
-                    # An undated/unparseable entry can't be placed in a specific
-                    # day's coverage window; skip it visibly rather than silently.
-                    if pub_date is None:
-                        logger.warning(
-                            f"Skipping entry with missing/unparseable date from "
-                            f"{feed_url}: {entry.get('title', 'No Title')!r}"
-                        )
-                        continue
-
                     # Skip if outside date range
                     if not self.is_in_date_range(pub_date):
                         continue
@@ -819,34 +805,6 @@ class ResearchGatherer(BaseGatherer):
         )
         response.raise_for_status()
         return response.json()
-
-    def _parse_feed_date(self, date_struct) -> Optional[datetime]:
-        """Parse date from feedparser date structure.
-
-        feedparser returns time.struct_time in UTC. We convert to local time
-        for comparison with our local-time coverage window.
-
-        Returns None when the date is missing or unparseable, so the caller can
-        log and skip the entry explicitly. (A fallback to datetime.now() would
-        land on the report day, outside the coverage window — the day before —
-        and silently drop the entry with no signal.)
-        """
-        if not date_struct:
-            return None
-
-        try:
-            # feedparser returns time.struct_time in UTC
-            if hasattr(date_struct, 'tm_year'):
-                from datetime import timezone
-                # Create UTC datetime
-                utc_dt = datetime(*date_struct[:6], tzinfo=timezone.utc)
-                # Convert to local time (naive datetime for comparison)
-                local_dt = utc_dt.astimezone().replace(tzinfo=None)
-                return local_dt
-        except Exception as e:
-            logger.warning(f"Failed to parse feed date: {e}")
-
-        return None
 
     def _fetch_category_rss(self, category: str) -> List[CollectedItem]:
         """Fetch papers from arXiv RSS feed (primary method - no rate limits)."""

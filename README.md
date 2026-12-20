@@ -464,6 +464,18 @@ Edit files in `config/`:
 | Mastodon | `mastodon_accounts.txt` | Full addresses (e.g., `user@mastodon.social`) |
 | Reddit | `reddit_subreddits.txt` | Subreddit names |
 
+News and research blog feeds use the previous day's US Eastern time window,
+including daylight saving changes. If the first page has no posts older than
+the window, The Decoder, TechCrunch AI and CMU ML continue with WordPress
+`?paged=N` requests. AWS Machine Learning and The Verge AI use their public
+archives for older articles. Archive entries use publisher excerpts, exclude
+Verge quick updates and keep the richer RSS entry when URLs overlap.
+
+The collector reads at most 10 pages per paginated feed, including the initial
+RSS request. A failed continuation, repeated page or exhausted limit preserves
+collected articles and flags partial coverage. Other feeds stay single-page.
+The publisher URLs and archive readers live in `agents/gatherers/rss_pagination.py`.
+
 ### Model Release Tracking
 
 The pipeline tracks AI model releases to ground LLM analysis:

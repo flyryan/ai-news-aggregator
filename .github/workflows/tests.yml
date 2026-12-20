@@ -202,7 +202,7 @@ jobs:
         run: python3 -m unittest tests.twitter_query_length_test tests.twitter_recovery_test -v
       - name: Source routes, fallback exclusions and retry budgets
         run: python3 -m unittest tests.source_egress_test -v
-      - name: The Decoder RSS pagination and coverage boundaries
+      - name: News and research feed pagination and Eastern coverage boundaries
         run: python3 -m unittest tests.news_pagination_test -v
       # 2026-08-24: a provider rate-limit brownout 429'd 40 of 57 LLM calls.
       # The openai-chat path had no transport retry at all, a concurrency cap
