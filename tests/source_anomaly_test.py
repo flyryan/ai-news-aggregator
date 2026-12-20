@@ -267,13 +267,15 @@ class RealHistoryRegressionTest(unittest.TestCase):
                 )
 
     def test_alert_volume_stays_low(self):
-        found = detect(self.readings)
+        # check_source_anomalies sends one notification for a report date,
+        # including both the social and Twitter rows when Twitter goes down.
+        # Keep checking each individual detection in the tests above.
+        alert_dates = {a.date for a in detect(self.readings)}
         dates = {r.date for r in self.readings}
-        per_month = len(found) / max(len(dates), 1) * 30
+        per_month = len(alert_dates) / max(len(dates), 1) * 30
         self.assertLess(
             per_month, 2.0,
-            f"{per_month:.1f} alerts/month is too noisy to act on (measured 0.70 "
-            "during design)",
+            f"{per_month:.2f} alert days/month is too noisy to act on",
         )
 
 
