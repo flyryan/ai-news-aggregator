@@ -1,11 +1,4 @@
-"""Twitter search queries stay under TwitterAPI.io's 512-character limit.
-
-Chunks used to be a fixed 25 accounts. The second chunk of
-config/twitter_accounts.txt came to 523 characters, TwitterAPI.io answered
-HTTP 400 ("query is too long ... The maximum length is 512 characters") on its
-first page, and those 25 accounts were missing from every report. The other
-six chunks sat 3-19 characters under the limit.
-"""
+"""Batched SocialData queries must include each valid handle exactly once."""
 import os
 import re
 import unittest
@@ -21,7 +14,7 @@ from agents.gatherers.social_gatherer import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-SINCE, UNTIL = '2026-11-14', '2026-11-15'
+SINCE, UNTIL = 1794632400, 1794718800
 
 
 def _configured_accounts():
@@ -55,15 +48,15 @@ class BuildTwitterQueriesTests(unittest.TestCase):
                   'shakir_za', 'TheGregYang', 'igorbabuschkin', 'GuillaumeLample',
                   'LacroixTimothee', 'nickfrosst', 'Nils_Reimers', 'lilianweng',
                   'DaniYogatama', 'YiTayML']
-        old = f"({' OR '.join('from:' + u for u in chunk2)}) since:{SINCE} until:{UNTIL}"
+        old = f"({' OR '.join('from:' + u for u in chunk2)}) since_time:{SINCE} until_time:{UNTIL}"
         self.assertGreater(len(old), TWITTER_QUERY_MAX_CHARS)
         queries = build_twitter_queries(chunk2, SINCE, UNTIL)
-        self.assertEqual(len(queries), 2)
+        self.assertGreater(len(queries), 1)
         self.assertTrue(all(len(q) <= TWITTER_QUERY_MAX_CHARS for q in queries))
         self.assertEqual([h for q in queries for h in _handles_in(q)], chunk2)
 
     def test_a_query_exactly_at_the_limit_is_kept_whole(self):
-        whole = f"(from:aaa OR from:bbb) since:{SINCE} until:{UNTIL}"
+        whole = f"(from:aaa OR from:bbb) since_time:{SINCE} until_time:{UNTIL}"
         self.assertEqual(
             build_twitter_queries(['aaa', 'bbb'], SINCE, UNTIL, max_chars=len(whole)), [whole])
         self.assertEqual(
@@ -72,7 +65,7 @@ class BuildTwitterQueriesTests(unittest.TestCase):
     def test_invalid_handles_are_dropped_with_a_warning(self):
         with self.assertLogs(social_mod.logger, level='WARNING') as logs:
             queries = build_twitter_queries(['@good_one', 'SebastianRaschka', 'bad-dash'], SINCE, UNTIL)
-        self.assertEqual(queries, [f"(from:good_one) since:{SINCE} until:{UNTIL}"])
+        self.assertEqual(queries, [f"(from:good_one) since_time:{SINCE} until_time:{UNTIL}"])
         self.assertEqual(sum('Skipping invalid Twitter handle' in l for l in logs.output), 2)
 
     def test_no_accounts_no_queries(self):
@@ -88,13 +81,12 @@ class TwitterSearchSendsBoundedQueriesTests(unittest.TestCase):
                                ('mastodon_accounts.txt', ['# none'])):
                 with open(os.path.join(temp, name), 'w') as handle:
                     handle.write('\n'.join(rows) + '\n')
-            g = SocialGatherer(config_dir=temp, data_dir=temp, target_date='2026-11-15')
             get = Mock()
+            get.return_value.status_code = 200
             get.return_value.json.return_value = {'tweets': []}
-            with patch.object(social_mod, 'TWITTERAPI_IO_KEY', 'key'), \
-                    patch.object(social_mod, '_twitter_get', get), \
-                    patch.object(social_mod.time, 'sleep'):
-                g._twitter_search(g.twitter_users)
+            with patch.dict(os.environ, {'SOCIALDATA_API_KEY': 'key'}), patch('agents.gatherers.socialdata.routed_get', get):
+                g = SocialGatherer(config_dir=temp, data_dir=temp, target_date='2026-11-15')
+                g._collect_twitter()
         queries = [call.kwargs['params']['query'] for call in get.call_args_list]
         self.assertTrue(queries)
         for query in queries:

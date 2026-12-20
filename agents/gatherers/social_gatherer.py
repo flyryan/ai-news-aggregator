@@ -1,7 +1,7 @@
 """
 Social Gatherer - Collects posts from Twitter, Bluesky, and Mastodon.
 
-Twitter uses TwitterAPI.io (paid).
+Twitter uses SocialData (paid).
 Bluesky and Mastodon use their free public APIs.
 """
 
@@ -11,35 +11,25 @@ import os
 import re
 import time
 from datetime import datetime, timedelta
-from email.utils import parsedate_to_datetime
 from threading import Lock
 from typing import List, Dict, Any, Optional
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
-from urllib3.exceptions import InvalidHeader
-from urllib3.util.retry import Retry
 
-from scripts.source_egress import TRANSIENT_STATUS, get_with_retry, routed_get
+from scripts.source_egress import get_with_retry
 
 from ..base import BaseGatherer, CollectedItem
-from .socialdata import SocialDataError, SocialDataTimelines
+from .socialdata import (
+    DEFAULT_MAX_CALLS, EASTERN, SearchUnavailable, SocialDataClient, SocialDataError, UnavailableAccount,
+)
 
 logger = logging.getLogger(__name__)
 
 DIRECT_MASTODON_HOSTS = {'mastodon.social', 'dair-community.social'}
 
-# TwitterAPI.io configuration
-TWITTERAPI_IO_KEY = os.getenv('TWITTERAPI_IO_KEY', '')
-TWITTERAPI_IO_BASE = "https://api.twitterapi.io"
-# TwitterAPI.io rejects an advanced_search query longer than this with HTTP 400
-# ("query is too long (523 characters). The maximum length is 512 characters").
-# Chunks used to be a fixed 25 accounts; one of them came to 523 characters and
-# its 25 accounts were silently missing from every report until 2026-11-15.
-TWITTER_QUERY_MAX_CHARS = 512
-# Bound the extra paid work when search is unavailable across many batches.
-TWITTER_TIMELINE_CALL_LIMIT = 650
-TWITTER_TIMELINE_PAGE_LIMIT = 40
+# Keep batches small enough to recover individual timelines if search fails.
+TWITTER_QUERY_MAX_CHARS = 300
 TWITTER_TIMELINE_TIME_LIMIT = 20 * 60
 
 # A Twitter handle is 1-15 letters, digits or underscores. Anything else can
@@ -47,23 +37,18 @@ TWITTER_TIMELINE_TIME_LIMIT = 20 * 60
 _TWITTER_HANDLE_RE = re.compile(r'[A-Za-z0-9_]{1,15}')
 
 
-def _twitter_get(path: str, **kwargs) -> requests.Response:
-    """Send one budgeted Twitter search attempt."""
-    return routed_get(f"{TWITTERAPI_IO_BASE}{path}", **kwargs)
-
-
 def build_twitter_queries(
     usernames: List[str],
-    since_date: str,
-    until_date: str,
+    since_time: int,
+    until_time: int,
     max_chars: int = TWITTER_QUERY_MAX_CHARS,
 ) -> List[str]:
     """Pack `from:` clauses into as few search queries as fit under `max_chars`.
 
-    Each query is `(from:a OR from:b ...) since:D until:D`. Invalid handles are
+    Each query is `(from:a OR from:b ...) since_time:T until_time:T`. Invalid handles are
     dropped with a warning rather than sent, since they cannot match anything.
     """
-    suffix = f" since:{since_date} until:{until_date}"
+    suffix = f" since_time:{since_time} until_time:{until_time}"
     queries: List[str] = []
     clauses: List[str] = []
     seen_handles = set()
@@ -92,14 +77,6 @@ def build_twitter_queries(
     return queries
 
 
-class TwitterPageError(Exception):
-    """A terminal page failure with a reason suitable for the public report."""
-
-
-class TwitterSearchUnavailable(TwitterPageError):
-    """Search exhausted its server-error retries; account timelines may still work."""
-
-
 class SocialGatherer(BaseGatherer):
     """Gathers posts from Twitter, Bluesky, and Mastodon."""
 
@@ -124,23 +101,18 @@ class SocialGatherer(BaseGatherer):
             'mastodon': {'status': 'pending', 'count': 0, 'error': None},
         }
 
-        # TwitterAPI.io usage accounting (surfaced in the end-of-run cost summary)
-        self._twitter_calls = 0          # search and timeline HTTP attempts, including retries
-        self._twitter_tweets_billed = 0  # raw tweets returned (TwitterAPI.io bills per tweet)
-        self._twitter_lock = Lock()
-        self._timeline_calls = 0
-        self._twitter_profiles_read = 0
+        self._recovery_lock = Lock()
         self._timeline_deadline = None
         self._socialdata = None
-        backup_key = os.getenv('SOCIALDATA_API_KEY', '').strip()
-        if backup_key:
+        key = os.getenv('SOCIALDATA_API_KEY', '').strip()
+        if key:
             try:
-                max_calls = int(os.getenv('SOCIALDATA_MAX_CALLS') or '40')
+                max_calls = int(os.getenv('SOCIALDATA_MAX_CALLS') or DEFAULT_MAX_CALLS)
             except ValueError:
                 logger.warning("Invalid SOCIALDATA_MAX_CALLS; disabling SocialData for this run")
                 max_calls = 0
             if max_calls > 0:
-                self._socialdata = SocialDataTimelines(backup_key, max_calls)
+                self._socialdata = SocialDataClient(key, max_calls)
 
         logger.info(f"Loaded {len(self.twitter_users)} Twitter, {len(self.bluesky_handles)} Bluesky, {len(self.mastodon_accounts)} Mastodon accounts")
 
@@ -188,9 +160,9 @@ class SocialGatherer(BaseGatherer):
         loop = asyncio.get_event_loop()
 
         # Mark skipped platforms
-        if not self.twitter_users or not TWITTERAPI_IO_KEY:
+        if not self.twitter_users or not self._socialdata:
             self.collection_status['twitter']['status'] = 'skipped'
-            self.collection_status['twitter']['error'] = 'No API key' if not TWITTERAPI_IO_KEY else 'No accounts configured'
+            self.collection_status['twitter']['error'] = 'SocialData disabled or missing key' if not self._socialdata else 'No accounts configured'
         if not self.bluesky_handles:
             self.collection_status['bluesky']['status'] = 'skipped'
             self.collection_status['bluesky']['error'] = 'No accounts configured'
@@ -219,7 +191,7 @@ class SocialGatherer(BaseGatherer):
                 return run
 
             # Twitter collection
-            if self.twitter_users and TWITTERAPI_IO_KEY:
+            if self.twitter_users and self._socialdata:
                 tasks.append(loop.run_in_executor(executor, timed('twitter', self._collect_twitter)))
 
             # Bluesky collection
@@ -268,388 +240,139 @@ class SocialGatherer(BaseGatherer):
     # ========== TWITTER COLLECTION ==========
 
     def _collect_twitter(self) -> List[CollectedItem]:
-        """Collect tweets from configured users via TwitterAPI.io."""
-        if not TWITTERAPI_IO_KEY:
-            logger.warning("TwitterAPI.io key not configured - skipping Twitter")
-            self.collection_status['twitter']['status'] = 'skipped'
-            self.collection_status['twitter']['error'] = 'No API key'
+        """Collect authored posts and replies via SocialData."""
+        client = self._socialdata
+        row = self.collection_status['twitter']
+        if not client:
+            row.update(status='skipped', error='SocialData disabled or missing key')
             return []
 
-        all_tweets = []
-
+        tweets_by_id = {}
+        row.update(status='pending', error=None, recovered_pages=0)
         try:
-            # Use search endpoint for efficiency
-            self.collection_status['twitter'].update(status='pending', error=None, recovered_pages=0)
-            tweets = self._twitter_search(self.twitter_users)
-            all_tweets.extend(tweets)
-
-            self.collection_status['twitter']['count'] = len(all_tweets)
-            # Empty results on a clean search are valid. Preserve any failure
-            # recorded by pagination, including when earlier pages yielded posts.
-            if self.collection_status['twitter']['status'] not in ('failed', 'partial'):
-                self.collection_status['twitter']['status'] = 'success'
-
-            logger.info(f"Collected {len(all_tweets)} tweets from Twitter")
-        except Exception as e:
-            self.collection_status['twitter']['status'] = 'failed'
-            self.collection_status['twitter']['error'] = str(e)
-            logger.error(f"Twitter collection failed: {e}")
-
-        # Surface TwitterAPI.io usage + balance in the end-of-run cost summary.
+            self._twitter_search(self.twitter_users, tweets_by_id)
+            if row['status'] == 'pending':
+                row['status'] = 'success'
+        except Exception as exc:
+            row.update(status='partial' if tweets_by_id else 'failed', error=type(exc).__name__)
+            logger.error("Twitter collection failed: %s", type(exc).__name__)
+        row.update(count=len(tweets_by_id), recovered_pages=client.recovered_pages)
+        logger.info("Collected %d tweets from Twitter via SocialData (%d calls, %d raw tweets)",
+                    len(tweets_by_id), client.calls, client.tweets)
         try:
             from ..cost_tracker import get_tracker
-            if self._socialdata and self._socialdata.calls:
-                backup = self._socialdata
-                get_tracker().record_external_api(
-                    "SocialData (Twitter fallback)", calls=backup.calls, items=backup.tweets,
-                    est_cost_usd=round((backup.tweets + backup.profiles) * 0.0002, 4),
-                    note=f"{backup.profiles} profiles read",
-                )
-            balance = self._fetch_twitter_balance()
-            # TwitterAPI.io bills ~$0.15 / 1000 tweets; credits are $1 / 100,000 units.
-            logger.info(
-                f"TwitterAPI.io usage: {self._twitter_calls} calls, "
-                f"{self._twitter_tweets_billed} tweets billed; recharge_credits={balance}"
-            )
             get_tracker().record_external_api(
-                "TwitterAPI.io (Twitter)",
-                calls=self._twitter_calls,
-                items=self._twitter_tweets_billed,
-                balance=balance,
-                balance_usd=(balance / 100000) if balance is not None else None,
-                est_cost_usd=round((self._twitter_tweets_billed * 0.15 + self._twitter_profiles_read * 0.18) / 1000, 4),
+                "SocialData (Twitter)", calls=client.calls, items=client.tweets,
+                est_cost_usd=round((client.tweets + client.profiles) * 0.0002, 4),
+                note=f"{client.profiles} profiles read",
             )
-        except Exception as e:  # never let reporting break collection
-            logger.debug(f"Could not record TwitterAPI.io usage: {e}")
-
-        return all_tweets
-
-    def _fetch_twitter_balance(self) -> Optional[int]:
-        """Best-effort TwitterAPI.io recharge-credit balance (free /oapi/my/info endpoint)."""
-        if not TWITTERAPI_IO_KEY:
-            return None
-        try:
-            resp = get_with_retry(
-                f"{TWITTERAPI_IO_BASE}/oapi/my/info", retry_status=TRANSIENT_STATUS,
-                headers={"X-API-Key": TWITTERAPI_IO_KEY},
-                timeout=30,
-            )
-            if resp.status_code == 200:
-                return resp.json().get("recharge_credits")
-            logger.warning(f"TwitterAPI.io balance probe returned HTTP {resp.status_code}")
-        except Exception as e:
-            logger.warning(f"Could not fetch TwitterAPI.io balance: {e}")
-        return None
-
-    def _twitter_page(self, params: dict, headers: dict, chunk_number: int, page_number: int,
-                      *, path: str = "/twitter/tweet/advanced_search", handle: str = '') -> dict:
-        """Fetch one page, reusing its endpoint and cursor for bounded retries."""
-        label = f"Twitter batch {chunk_number} page {page_number}"
-        if handle:
-            label = f"Twitter {path.rsplit('/', 1)[-1]} @{handle} page {page_number}"
-        max_attempts = 3
-        for attempt in range(1, max_attempts + 1):
-            delay = 2 ** attempt
-            error_type = TwitterPageError
-            with self._twitter_lock:
-                if handle:
-                    if (self._timeline_calls >= TWITTER_TIMELINE_CALL_LIMIT
-                            or time.monotonic() >= self._timeline_deadline):
-                        raise TwitterPageError("account recovery budget exhausted")
-                    self._timeline_calls += 1
-                self._twitter_calls += 1
-            started = time.monotonic()
-            try:
-                response = _twitter_get(
-                    path,
-                    params=params, headers=headers, timeout=(10, 60), attempt=attempt,
-                )
-                response.raise_for_status()
-            except requests.HTTPError as exc:
-                status = exc.response.status_code
-                reason = f"HTTP {status}"
-                if status not in TRANSIENT_STATUS:
-                    raise TwitterPageError(reason) from exc
-                if not handle and (status >= 500 or (status == 408 and self._socialdata)):
-                    error_type = TwitterSearchUnavailable
-                try:
-                    retry_after = Retry().get_retry_after(exc.response)
-                except InvalidHeader:
-                    retry_after = None
-                if retry_after and retry_after > 60:
-                    raise TwitterPageError(f"{reason} (Retry-After exceeds 60s)") from exc
-                delay = max(delay, retry_after or 0)
-            except (requests.Timeout, requests.ConnectionError) as exc:
-                if isinstance(exc, requests.ConnectTimeout):
-                    reason = 'connect timeout'
-                elif isinstance(exc, requests.Timeout):
-                    reason = 'read timeout'
-                else:
-                    reason = 'connection error'
-                if self._socialdata and not handle:
-                    error_type = TwitterSearchUnavailable
-            else:
-                data = response.json()
-                logger.info("%s completed on attempt %d in %.1fs", label, attempt, time.monotonic() - started)
-                if attempt > 1 and not handle:
-                    row = self.collection_status['twitter']
-                    row['recovered_pages'] = row.get('recovered_pages', 0) + 1
-                return data
-
-            if attempt == max_attempts:
-                raise error_type(f"{reason} after {attempt} attempts")
-            logger.warning("%s: %s; retrying in %ss", label, reason, delay)
-            time.sleep(delay)
-
-    def _twitter_account_timeline(self, handle: str, headers: dict, chunk_number: int) -> tuple[list, Optional[str]]:
-        """Return in-window posts and any reason we could not cover this account."""
-        items = []
-        cursors = set()
-        try:
-            lookup = self._twitter_page({'userName': handle}, headers, chunk_number, 1,
-                                        path='/twitter/user/info', handle=handle)
-            profile = lookup.get('data') or {}
-            reason = None
-            if lookup.get('status') == 'error' and lookup.get('msg') == 'user not found':
-                reason = 'not found'
-            elif lookup.get('status') == 'success':
-                if profile.get('protected') is True:
-                    reason = 'protected'
-                elif profile.get('unavailable') and profile.get('unavailableReason') == 'Suspended':
-                    reason = 'suspended'
-            if reason:
-                logger.info("Twitter profile @%s has no public timeline (%s)", handle, reason)
-                with self._twitter_lock:
-                    self.collection_status['twitter'].setdefault('unavailable_accounts', {})[handle] = reason
-                return items, None
-            if lookup.get('status') != 'success' or not profile.get('id'):
-                raise TwitterPageError("account lookup failed")
-            with self._twitter_lock:
-                self._twitter_profiles_read += 1
-            params = {'userId': profile['id'], 'includeReplies': 'true', 'includeParentTweet': 'false'}
-            pinned = set(profile.get('pinnedTweetIds') or [])
-            for page in range(1, TWITTER_TIMELINE_PAGE_LIMIT + 1):
-                data = self._twitter_page(params, headers, chunk_number, page,
-                                          path='/twitter/user/tweet_timeline', handle=handle)
-                # Both the documented top-level shape and the live nested shape occur.
-                tweets = data.get('tweets', (data.get('data') or {}).get('tweets'))
-                if data.get('status') != 'success' or not isinstance(tweets, list):
-                    raise TwitterPageError("invalid account response")
-                with self._twitter_lock:
-                    self._twitter_tweets_billed += len(tweets)
-                dates = []
-                for tweet in tweets:
-                    author = tweet.get('author') or {}
-                    if str(author.get('userName', '')).lower() != handle.lower() or tweet.get('isRetweet'):
-                        continue
-                    if not tweet.get('id') or not tweet.get('createdAt'):
-                        raise TwitterPageError("account post missing ID or timestamp")
-                    published = parsedate_to_datetime(tweet['createdAt']).replace(tzinfo=None)
-                    if (not tweet.get('isPinned') and tweet['id'] not in pinned
-                            and tweet['id'] not in (author.get('pinnedTweetIds') or [])):
-                        dates.append(published)
-                    if self.is_in_date_range(published):
-                        items.append(self._parse_twitter_tweet(tweet))
-                # Replies may be grouped with earlier posts out of timestamp order.
-                # A whole page of older unpinned posts puts the cursor past the window.
-                crossed_start = dates and max(dates) < self.start_time
-                if data.get('has_next_page') is False or crossed_start:
-                    return items, None
-                cursor = data.get('next_cursor')
-                if not cursor or cursor in cursors:
-                    raise TwitterPageError("missing or repeated account cursor")
-                cursors.add(cursor)
-                params['cursor'] = cursor
-            raise TwitterPageError("account page limit reached")
         except Exception as exc:
-            reason = str(exc) if isinstance(exc, TwitterPageError) else type(exc).__name__
-            logger.warning("Twitter timeline @%s incomplete: %s", handle, reason)
-            return items, reason
+            logger.debug("Could not record SocialData usage: %s", type(exc).__name__)
+        return list(tweets_by_id.values())
 
-    def _recover_twitter_batch(self, query: str, headers: dict, chunk_number: int, tweets_by_id: dict[str, CollectedItem]) -> Optional[str]:
-        """Recover each distinct author in the failed search, retaining earlier pages."""
-        handles = list(dict.fromkeys(h.lower() for h in re.findall(r'from:([A-Za-z0-9_]+)', query)))
-        if not handles:
-            return 'no recoverable accounts'
-        logger.warning("Recovering Twitter batch %d via %d account timelines", chunk_number, len(handles))
-        if self._timeline_deadline is None:
-            self._timeline_deadline = time.monotonic() + TWITTER_TIMELINE_TIME_LIMIT
-        unresolved = []
-        with ThreadPoolExecutor(max_workers=4) as executor:
-            futures = {handle: executor.submit(self._twitter_account_timeline, handle, headers, chunk_number)
-                       for handle in handles}
-            for handle, future in futures.items():
-                items, error = future.result()
-                for item in items:
-                    tweets_by_id.setdefault(item.id, item)
-                if error:
-                    unresolved.append(handle)
-        if unresolved and self._socialdata:
-            unresolved = self._recover_with_socialdata(unresolved, tweets_by_id)
-        if unresolved:
-            return f"{len(unresolved)}/{len(handles)} accounts unresolved ({', '.join(unresolved)})"
+    def _save_tweets(self, posts, tweets_by_id):
+        for tweet, published in posts:
+            item = self._parse_twitter_tweet(tweet, published)
+            tweets_by_id.setdefault(item.id, item)
+
+    def _recover_twitter_batch(self, handles, tweets_by_id):
         row = self.collection_status['twitter']
-        row['recovered_batches'] = row.get('recovered_batches', 0) + 1
-        logger.info("Twitter batch %d fully recovered via account timelines", chunk_number)
-        return None
-
-    def _recover_with_socialdata(self, handles: list[str], tweets_by_id: dict) -> list[str]:
-        outcomes = self.collection_status['twitter'].setdefault('socialdata_accounts', {})
+        outcomes = row.setdefault('socialdata_accounts', {})
+        with self._recovery_lock:
+            if self._timeline_deadline is None:
+                self._timeline_deadline = time.monotonic() + TWITTER_TIMELINE_TIME_LIMIT
         unresolved = []
         for handle in handles:
             try:
-                for tweet in self._socialdata.posts(handle, self.start_time, self.end_time):
-                    item = self._parse_twitter_tweet(tweet)
-                    tweets_by_id.setdefault(item.id, item)
+                if time.monotonic() >= self._timeline_deadline:
+                    raise SocialDataError('timeline recovery deadline reached')
+                posts = self._socialdata.posts(handle, self.start_time, self.end_time)
+                self._save_tweets(posts, tweets_by_id)
                 outcomes[handle] = 'recovered'
-                logger.info("SocialData recovered @%s", handle)
+            except UnavailableAccount as exc:
+                row.setdefault('unavailable_accounts', {})[handle] = str(exc)
             except (SocialDataError, ValueError, TypeError, KeyError, AttributeError) as exc:
                 reason = str(exc) if isinstance(exc, SocialDataError) else "invalid timeline data"
                 outcomes[handle] = reason
                 unresolved.append(handle)
                 logger.warning("SocialData could not finish @%s: %s", handle, reason)
-        return unresolved
+        if unresolved:
+            return f"{len(unresolved)}/{len(handles)} accounts unresolved ({', '.join(unresolved)})"
+        with self._recovery_lock:
+            row['recovered_batches'] = row.get('recovered_batches', 0) + 1
+        return None
 
-    def _twitter_search(self, usernames: List[str]) -> List[CollectedItem]:
-        """Use Twitter advanced search to collect from multiple users."""
-        tweets_by_id: dict[str, CollectedItem] = {}
-        failed_chunks = 0
-        failure_reasons = set()
+    def _twitter_search(self, usernames, tweets_by_id):
+        """Search by Eastern report window, including late-evening posts dated tomorrow in UTC."""
+        since = int(self.start_time.replace(tzinfo=EASTERN).timestamp())
+        until = int((self.end_time + timedelta(microseconds=1)).replace(tzinfo=EASTERN).timestamp())
+        chunks = build_twitter_queries(usernames, since, until)
 
-        if not usernames:
-            return []
-
-        # Format dates for search
-        since_date = self.start_time.strftime('%Y-%m-%d')
-        until_date = (self.end_time + timedelta(days=1)).strftime('%Y-%m-%d')
-
-        # Chunks are bounded by the API's query length, not an account count.
-        chunks = build_twitter_queries(usernames, since_date, until_date)
-
-        headers = {
-            "X-API-Key": TWITTERAPI_IO_KEY,
-            "Content-Type": "application/json"
-        }
-
-        for chunk_idx, query in enumerate(chunks):
-            logger.info(f"Twitter search query (chunk {chunk_idx + 1}/{len(chunks)})")
-            chunk_error = None
-
-            cursor = ""
-            page = 0
-            max_pages = 10
-            before = len(tweets_by_id)
-
-            # One replay step per chunk. Chunks are the real unit of work here --
-            # the 167 configured accounts are collapsed into ~7 search queries, so
-            # timing accounts individually would report spans no request ever had.
-            # The inter-chunk sleep below stays outside the step: it is throttling,
-            # not fetching, and folding it in would inflate every bar but the last.
-            with self.time_step('social_twitter', f'chunk {chunk_idx + 1}/{len(chunks)}') as step:
-                while page < max_pages:
-                    try:
-                        params = {"query": query, "queryType": "Latest"}
-                        if cursor:
-                            params["cursor"] = cursor
-
-                        data = self._twitter_page(params, headers, chunk_idx + 1, page + 1)
-
-                        tweets_data = data.get('tweets', [])
-                        if not tweets_data:
-                            tweets_data = data.get('data', {}).get('tweets', [])
-
-                        if not tweets_data:
-                            break
-
-                        # TwitterAPI.io bills per tweet returned.
-                        self._twitter_tweets_billed += len(tweets_data)
-
-                        for tweet_data in tweets_data:
-                            try:
-                                item = self._parse_twitter_tweet(tweet_data)
-                                if item and self.is_in_date_range(datetime.fromisoformat(item.published)):
-                                    tweets_by_id.setdefault(item.id, item)
-                            except Exception as e:
-                                logger.error(f"Error parsing tweet: {e}")
-
-                        # Pagination
-                        if not data.get('has_next_page', False) or not data.get('next_cursor', ''):
-                            break
-
-                        cursor = data['next_cursor']
-                        page += 1
-                        if page == max_pages:
-                            raise TwitterSearchUnavailable("search page limit reached with a continuation")
-                        time.sleep(0.3)
-
-                    except TwitterSearchUnavailable as e:
-                        logger.warning("Twitter batch %d page %d stopped: %s", chunk_idx + 1, page + 1, e)
-                        chunk_error = self._recover_twitter_batch(query, headers, chunk_idx + 1, tweets_by_id)
-                        break
-                    except Exception as e:
-                        chunk_error = str(e) if isinstance(e, TwitterPageError) else type(e).__name__
-                        logger.error("Twitter batch %d page %d stopped: %s",
-                                     chunk_idx + 1, page + 1, chunk_error)
-                        break
-
-                step.items = len(tweets_by_id) - before
-                # The chunk caught its own error and did not re-raise, so `time_step`
-                # cannot infer failure from an exception -- say so explicitly.
-                if chunk_error:
-                    failure_reasons.add(chunk_error)
-                    failed_chunks += 1
+        def fetch_batch(batch):
+            number, query = batch
+            batch_items = {}
+            handles = re.findall(r'from:([a-z0-9_]+)', query.lower())
+            error = None
+            with self.time_step('social_twitter', f'chunk {number}/{len(chunks)}') as step:
+                try:
+                    posts = self._socialdata.search(query, set(handles), self.start_time, self.end_time, number)
+                    self._save_tweets(posts, batch_items)
+                except (SearchUnavailable, ValueError, TypeError, KeyError, AttributeError) as exc:
+                    reason = str(exc) if isinstance(exc, SocialDataError) else 'invalid search data'
+                    logger.warning("Twitter batch %d: %s; trying account timelines", number, reason)
+                    error = self._recover_twitter_batch(handles, batch_items)
+                    if error:
+                        error = f"{reason}: {error}"
+                except SocialDataError as exc:
+                    error = str(exc)
+                step.items = len(batch_items)
+                if error:
                     step.status = 'partial' if step.items else 'failed'
+                    logger.error("Twitter batch %d incomplete: %s", number, error)
+            return batch_items, error
 
-            if chunk_idx < len(chunks) - 1:
-                time.sleep(0.5)
+        failures = []
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for items, error in pool.map(fetch_batch, enumerate(chunks, 1)):
+                tweets_by_id.update(items)
+                if error:
+                    failures.append(error)
+        if failures:
+            reasons = ', '.join(sorted(set(failures)))
+            self.collection_status['twitter'].update(
+                status='failed' if len(failures) == len(chunks) and not tweets_by_id else 'partial',
+                error=f"{len(failures)}/{len(chunks)} search batches incomplete ({reasons})",
+            )
 
-        # Track partial failures
-        if failed_chunks:
-            row = self.collection_status['twitter']
-            row['status'] = 'failed' if failed_chunks == len(chunks) and not tweets_by_id else 'partial'
-            reasons = ', '.join(sorted(failure_reasons))
-            row['error'] = f"{failed_chunks}/{len(chunks)} search batches incomplete ({reasons})"
-
-        return list(tweets_by_id.values())
-
-    def _parse_twitter_tweet(self, tweet_data: Dict[str, Any]) -> Optional[CollectedItem]:
-        """Parse a tweet into CollectedItem."""
-        tweet_id = tweet_data.get('id', '')
-        text = tweet_data.get('text', '')
-        created_at = tweet_data.get('createdAt', '')
-        author = tweet_data.get('author', {})
-        username = author.get('userName', author.get('username', 'unknown'))
-
-        # Parse date
-        try:
-            pub_date = parsedate_to_datetime(created_at)
-            if pub_date.tzinfo:
-                pub_date = pub_date.replace(tzinfo=None)
-        except:
-            try:
-                pub_date = datetime.strptime(created_at, '%Y-%m-%dT%H:%M:%S.%fZ')
-            except:
-                pub_date = datetime.now()
-
+    def _parse_twitter_tweet(self, tweet, published):
+        tweet_id = str(tweet.get('id_str') or tweet['id'])
+        text = tweet.get('full_text') or tweet.get('text')
+        if not isinstance(text, str):
+            raise SearchUnavailable("missing post text")
+        for link in (tweet.get('entities') or {}).get('urls') or []:
+            if link.get('url') and link.get('expanded_url'):
+                text = text.replace(link['url'], link['expanded_url'])
+        author = tweet['user']
+        username = author['screen_name']
         return CollectedItem(
             id=self.generate_id('twitter', tweet_id),
             title=text[:100] + '...' if len(text) > 100 else text,
             content=text,
             url=f"https://twitter.com/{username}/status/{tweet_id}",
             author=f"@{username}",
-            published=pub_date.isoformat(),
+            published=published.isoformat(),
             source='Twitter',
             source_type='twitter',
             tags=[],
             metadata={
                 'platform_id': tweet_id,
-                'author_display_name': author.get('name', username),
+                'author_display_name': author.get('name') or username,
                 'engagement': {
-                    'likes': tweet_data.get('likeCount', 0),
-                    'retweets': tweet_data.get('retweetCount', 0),
-                    'replies': tweet_data.get('replyCount', 0),
-                    'quotes': tweet_data.get('quoteCount', 0),
-                    'views': tweet_data.get('viewCount', 0)
+                    'likes': tweet.get('favorite_count') or 0,
+                    'retweets': tweet.get('retweet_count') or 0,
+                    'replies': tweet.get('reply_count') or 0,
+                    'quotes': tweet.get('quote_count') or 0,
+                    'views': tweet.get('views_count') or 0,
                 }
             },
             keywords=self.extract_keywords(text)

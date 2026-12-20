@@ -138,10 +138,10 @@ if [ -f "$PROJECT_DIR/.env" ]; then
         fi
     fi
     
-    if [ -z "$TWITTERAPI_IO_KEY" ]; then
-        echo "  ℹ️  TWITTERAPI_IO_KEY not set (Twitter collection will be skipped)"
+    if [ -z "$SOCIALDATA_API_KEY" ]; then
+        echo "  ℹ️  SOCIALDATA_API_KEY not set (Twitter collection will be skipped)"
     else
-        echo "  ✅ TWITTERAPI_IO_KEY set"
+        echo "  ✅ SOCIALDATA_API_KEY set"
     fi
 fi
 

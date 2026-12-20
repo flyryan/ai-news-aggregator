@@ -97,33 +97,15 @@ control same-day suppression. Persistent outages re-alert on each report date. T
 receiver's authenticated readiness probe sends no notification; actual alerts go directly
 to the existing private Signal recipient without depending on an LLM credential.
 
-Twitter search retries a transient timeout, connection error, or HTTP 408, 429, 500,
-502, 503, or 504 on the same page. Search and balance requests go directly to TwitterAPI.io. Each of the three attempts
-allows 10 seconds to connect and 60 seconds to read. Successful request logs
-include the batch, page, attempt, and elapsed time. A server-requested delay over 60 seconds
-ends that batch. The collector retains earlier pages and continues with the next
-batch. In `summary.json`, the Twitter row under `collection_status.social_platforms`
-includes its final status, a short reason for incomplete batches, and
-`recovered_pages` for pages fetched successfully after a retry. Older editions
-can omit the counter. When search exhausts its server-error retries or still has a
-cursor at its page cap, the collector resolves the affected handles and reads their
-public timelines by user ID, including replies. Recovery deduplicates against saved
-search pages and respects the source routing policy. It tracks confirmed unavailable
-profiles separately from failed lookups. Partial recovery preserves collected posts
-and lists unresolved handles. The Twitter row includes `recovered_batches` and
-`unavailable_accounts` when applicable. Timeline recovery uses at most four
-concurrent workers, 40 pages per account, 650 HTTP attempts per run, and a
-20-minute recovery window.
-
-With `SOCIALDATA_API_KEY` configured, exhausted search transport errors also enter
-TwitterAPI.io account recovery. Only handles still unresolved after their primary
-timeline attempt go to SocialData’s public tweets-and-replies timeline. Accounts
-confirmed missing, suspended, or protected skip the backup. Both providers’ results
-are merged by post ID. The Twitter row records backup outcomes in `socialdata_accounts`
-and stays incomplete until the collector reaches the date boundary or the end of
-the timeline for every unresolved account. The cost report lists SocialData usage separately.
-The backup allows 20 pages per account and `SOCIALDATA_MAX_CALLS` HTTP attempts per run
-(default 40, including retries; 0 disables it).
+Twitter collection uses SocialData Latest search with Eastern coverage boundaries.
+Search batches run with up to four workers. Each page gets up to three attempts
+with 10-second connect and 60-second read timeouts. Transient failures retry
+the same cursor. Exhausted transport or server errors and incomplete pagination
+trigger public tweets-and-replies timeline recovery for that batch (20 pages
+per account). Posts are deduplicated by ID. The Twitter status records recovered
+pages, recovered batches, unavailable profiles and unresolved handles.
+Search and recovery share one request budget including retries. The cost report
+counts returned posts and profiles, including duplicates.
 
 Analysis normalizes HTML entities, whitespace and quote typography for title checks,
 but preserves exact source IDs. Ambiguous rows are retried separately while validated
@@ -136,7 +118,7 @@ The production publishing workflow lives in `.github/workflows/daily-pipeline.ym
 
 The workflow writes ignored `config/providers.yaml` from the `PIPELINE_PROVIDERS_YAML` secret. `ANTHROPIC_MODEL` or the `anthropic_model` dispatch input only overrides legacy single-provider configs; it must not clobber `llm.routes`. The workflow runs the pipeline and commits only generated public outputs (`web/data`, `config/model_releases.yaml`, and `config/ecosystem_context.yaml`) when `commit_outputs=true`. Use `workflow_dispatch` with `commit_outputs=false` for a full hosted dry run that uploads artifacts without committing. Hosted runs also upload a `pipeline-diagnostics` artifact with LLM request metrics and cost reports when those files exist.
 
-Hosted runner egress can be proxied with `PIPELINE_PROXY_URL` for sources using the default route or `LESSWRONG_PROXY_URL` for LessWrong only. `REDDIT_PROXY_URL` is legacy: ScrapeCreators, TwitterAPI.io, Bluesky, the two tested Mastodon instances, both arXiv APIs, and feeds marked `proxy=off` prefer direct egress. Retryable failures can use `PIPELINE_PROXY_URL` within the same request budget. `PIPELINE_NO_FALLBACK_HOSTS` (GitHub Actions variable or local environment) takes comma-separated exact hostnames, or `*` for all. Excluded hosts retry on their primary route. `SCRAPECREATORS_PROXY_URL` overrides that vendor’s primary route. LLM clients ignore proxy environment variables by default because `LLM_TRUST_ENV_PROXY=false`; set it true only when LLM traffic should use the runner proxy too. If neither pipeline nor Reddit proxy URL is set and `MULLVAD_ACCOUNT` is configured, the workflow creates a Mullvad WireGuard tunnel and exposes Mullvad's local SOCKS proxy as both `PIPELINE_PROXY_URL` and `REDDIT_PROXY_URL`. `MULLVAD_WG_PRIVATE_KEY` pins CI to one registered Mullvad device across runs.
+Hosted runner egress can be proxied with `PIPELINE_PROXY_URL` for sources using the default route or `LESSWRONG_PROXY_URL` for LessWrong only. `REDDIT_PROXY_URL` is legacy: ScrapeCreators, SocialData, Bluesky, the two tested Mastodon instances, both arXiv APIs, and feeds marked `proxy=off` prefer direct egress. Retryable failures can use `PIPELINE_PROXY_URL` within the same request budget. `PIPELINE_NO_FALLBACK_HOSTS` (GitHub Actions variable or local environment) takes comma-separated exact hostnames, or `*` for all. Excluded hosts retry on their primary route. `SCRAPECREATORS_PROXY_URL` overrides that vendor’s primary route. LLM clients ignore proxy environment variables by default because `LLM_TRUST_ENV_PROXY=false`; set it true only when LLM traffic should use the runner proxy too. If neither pipeline nor Reddit proxy URL is set and `MULLVAD_ACCOUNT` is configured, the workflow creates a Mullvad WireGuard tunnel and exposes Mullvad's local SOCKS proxy as both `PIPELINE_PROXY_URL` and `REDDIT_PROXY_URL`. `MULLVAD_WG_PRIVATE_KEY` pins CI to one registered Mullvad device across runs.
 
 Use `scripts/post_pipeline_verify.sh` for hosted-site verification. It is configured with environment variables: set `AWS_HOST` directly, or set `AWS_PROFILE` plus `AWS_INSTANCE_ID`/`AWS_INSTANCE_NAME` for EC2 lookup. Set `REBUILD_WEB=true` when the deployment includes frontend source or web-image changes.
 
@@ -258,7 +240,7 @@ frontend/                       # Svelte SPA frontend
 
 ### External Dependencies
 - **Anthropic SDK** - Direct Claude API with adaptive thinking support (Bearer auth)
-- **TwitterAPI.io** - Twitter/X data collection ($0.15/1000 tweets)
+- **SocialData** - Twitter/X data collection ($0.20/1000 tweets)
 - **ScrapeCreators API** - Reddit data collection (~$0.99/1000 calls; 1 call = 1 credit). Replaces the dead free Reddit `.json` endpoint; unblocks Reddit server-side. Requires `SCRAPECREATORS_API_KEY`.
 - **Bluesky Public API** - Free, no auth required
 - **Mastodon Public API** - Free, no auth required
@@ -270,9 +252,8 @@ frontend/                       # Svelte SPA frontend
 ANTHROPIC_API_BASE    # Anthropic API endpoint (no /v1 suffix)
 ANTHROPIC_API_KEY     # Bearer token for authentication
 ANTHROPIC_MODEL       # Legacy single-provider model name (default: claude-5-opus-aws)
-TWITTERAPI_IO_KEY     # TwitterAPI.io API key
-SOCIALDATA_API_KEY    # Optional last resort for unresolved Twitter accounts
-SOCIALDATA_MAX_CALLS  # SocialData HTTP attempts per run including retries (default 40, 0 disables)
+SOCIALDATA_API_KEY    # SocialData Twitter search and timeline recovery
+SOCIALDATA_MAX_CALLS  # HTTP attempts per run including retries (default 650, 0 disables)
 SCRAPECREATORS_API_KEY # ScrapeCreators API key for Reddit collection (required for Reddit data)
 SCRAPECREATORS_BASE   # ScrapeCreators base URL (default: https://api.scrapecreators.com)
 SCRAPECREATORS_PROXY_URL # Optional primary proxy for ScrapeCreators; default direct
@@ -443,7 +424,7 @@ Feeds are output to `web/data/feeds/` and accessible at `/data/feeds/*.xml` on t
 - **arXiv**: Uses arXiv RSS feeds for today's collection (no rate limits, more reliable) with automatic API fallback. For historical dates, uses API directly since RSS only contains current announcements. Only collects papers with `announce_type` of "new" or "cross" (skips replacements). arXiv only publishes papers on weekdays (Mon-Fri). Weekend dates will return 0 papers.
 - **LessWrong**: Uses GraphQL for date-range collection because RSS only exposes the newest posts. The helper tries direct GraphQL, cached cookies, and a Playwright browser warm-up. `LESSWRONG_PROXY_URL` can target only this source; otherwise `PIPELINE_PROXY_URL` is reused.
 - **Reddit (ScrapeCreators)**: The free Reddit `.json` endpoint and OAuth are dead, so Reddit collects via the ScrapeCreators API (`x-api-key`). Listings page `sort=new` newest→oldest and stop once the coverage window is passed (credit-cheap, complete; `REDDIT_MAX_PAGES` safety cap). The top `REDDIT_BODY_TOP_N` posts/sub are enriched via one `post/comments` call: self posts get their `selftext`; high-discussion link posts get a digest of top community comments (analyzer `content`). A hard `REDDIT_CREDIT_BUDGET` aborts calls gracefully if exceeded. Egress prefers direct with bounded pipeline-proxy fallback. `sort=new` backfill of dates >2 days old is depth-limited and logs a warning.
-- **External API Usage**: Non-LLM paid APIs report per-run usage and live balance into the end-of-run cost summary (and `cost_report_{date}.json` under `external_apis`): ScrapeCreators shows calls/credits-consumed/remaining-balance, and TwitterAPI.io shows calls/tweets/`recharge_credits` balance ($1 = 100,000 credits). Balance probes are free.
+- **External API Usage**: The cost report lists ScrapeCreators calls and remaining credits plus SocialData attempts, billed items and estimated cost.
 - **Link Following**: The News gatherer receives social posts and uses LLM to decide which linked articles to fetch.
 - **Link Enrichment**: Executive summaries, category summaries, and topic descriptions are enriched with internal links to referenced items. Links use format `/?date={date}&category={category}#item-{id}`.
 - **Date Semantics**: TARGET_DATE represents the report date. Coverage period is the day BEFORE the report date (00:00-23:59 ET). For example, TARGET_DATE=2026-01-05 generates a "January 5th report" covering news from January 4th.
@@ -462,7 +443,7 @@ Feeds are output to `web/data/feeds/` and accessible at `/data/feeds/*.xml` on t
 - Research blogs: Add URLs to `config/research_feeds.txt` (LessWrong, AI Alignment Forum, etc.)
 - Bluesky: Add handles to `config/bluesky_accounts.txt` (e.g., `karpathy.bsky.social`)
 - Mastodon: Add accounts to `config/mastodon_accounts.txt` (format: `username@instance.social`)
-- Twitter: Add usernames to `config/twitter_accounts.txt` (requires TWITTERAPI_IO_KEY)
+- Twitter: Add usernames to `config/twitter_accounts.txt` (requires SOCIALDATA_API_KEY)
 - Reddit: Add subreddits to `config/reddit_subreddits.txt` (requires `SCRAPECREATORS_API_KEY`)
 
 ## Adding a New Agent

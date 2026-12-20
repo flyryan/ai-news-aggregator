@@ -216,8 +216,7 @@ Set these on the publishing repository:
 | `PIPELINE_PROVIDERS_YAML` | Full contents of ignored `config/providers.yaml`; preferred for production because it preserves the exact provider mode and image settings |
 | `ANTHROPIC_API_KEY` | LLM/proxy API key, also used by the fallback generated provider config |
 | `ANTHROPIC_API_BASE` | OpenAI-compatible proxy base URL when used |
-| `TWITTERAPI_IO_KEY` | Optional Twitter/X collection |
-| `SOCIALDATA_API_KEY` | Optional backup for individual accounts TwitterAPI.io could not recover. `SOCIALDATA_MAX_CALLS` caps requests per run (default 40 including retries, 0 disables). |
+| `SOCIALDATA_API_KEY` | Twitter/X search and account timeline recovery. `SOCIALDATA_MAX_CALLS` caps requests per run (default 650 including retries, 0 disables). |
 | `SCRAPECREATORS_API_KEY` | Reddit collection via the ScrapeCreators API (replaces the dead free Reddit `.json` endpoint); required for Reddit data |
 | `REDDIT_PROXY_URL` | Legacy proxy for direct Reddit requests; no longer used by the Reddit gatherer (ScrapeCreators has its own routing) |
 | `LESSWRONG_PROXY_URL` | Optional HTTP(S) or SOCKS proxy URL for LessWrong GraphQL/browser fallback requests |
@@ -296,9 +295,9 @@ Runtime scrape data, checkpoints, and logs under `data/**` and `logs/**` stay ig
 
 The Reddit gatherer collects via the **ScrapeCreators API** (`SCRAPECREATORS_API_KEY`), which unblocks Reddit server-side. Reddit's free `.json` endpoint and OAuth are both dead, so this is required for Reddit data. ScrapeCreators uses a direct primary route. An explicit `SCRAPECREATORS_PROXY_URL` selects a different primary. Every listing or detail attempt counts toward the existing credit cap, including attempts on the fallback route. Per-run credit usage and the remaining balance appear in the cost summary.
 
-The hosted collector tries the direct route first for TwitterAPI.io search and balance, ScrapeCreators, Bluesky, the tested Mastodon instances (`mastodon.social` and `dair-community.social`), the arXiv export and OAI-PMH APIs, and feeds marked `proxy=off` (Berkeley BAIR and Artificial Intelligence News). After a retryable failure, the remaining attempts for that request use `PIPELINE_PROXY_URL` when available. Each new page or request starts on its primary route. Twitter retains three attempts with a 10-second connect timeout and a 60-second read timeout. A feed challenge page counts as a fetch failure, while valid empty feeds are accepted.
+The hosted collector tries the direct route first for SocialData search and timelines, ScrapeCreators, Bluesky, the tested Mastodon instances (`mastodon.social` and `dair-community.social`), the arXiv export and OAI-PMH APIs, and feeds marked `proxy=off` (Berkeley BAIR and Artificial Intelligence News). After a retryable failure, the remaining attempts for that request use `PIPELINE_PROXY_URL` when available. Each new page or request starts on its primary route. Twitter retains three attempts with a 10-second connect timeout and a 60-second read timeout. A feed challenge page counts as a fetch failure, while valid empty feeds are accepted.
 
-Set the GitHub Actions repository variable `PIPELINE_NO_FALLBACK_HOSTS` to comma-separated exact hostnames, e.g. `api.twitterapi.io,bair.berkeley.edu`, to keep all attempts for those hosts on their primary route. Set it to `*` to pin every source to its primary route. The same variable can be set in the local process environment. An empty value enables fallback for the direct-first sources. LessWrong, arXiv RSS and the other default-routed feeds continue through the configured proxy. The RSS gatherer fetches feeds with `requests`, so SOCKS proxy URLs are honored when `PySocks` is installed. LLM clients bypass those proxy environment variables by default; set `LLM_TRUST_ENV_PROXY=true` only when LLM traffic should also use the runner proxy.
+Set the GitHub Actions repository variable `PIPELINE_NO_FALLBACK_HOSTS` to comma-separated exact hostnames, e.g. `api.socialdata.tools,bair.berkeley.edu`, to keep all attempts for those hosts on their primary route. Set it to `*` to pin every source to its primary route. The same variable can be set in the local process environment. An empty value enables fallback for the direct-first sources. LessWrong, arXiv RSS and the other default-routed feeds continue through the configured proxy. The RSS gatherer fetches feeds with `requests`, so SOCKS proxy URLs are honored when `PySocks` is installed. LLM clients bypass those proxy environment variables by default; set `LLM_TRUST_ENV_PROXY=true` only when LLM traffic should also use the runner proxy.
 
 LessWrong uses GraphQL for date-range research collection. The LessWrong helper tries direct GraphQL first, then cached cookies, then a browser cookie warm-up only if needed. If hosted egress is blocked only for LessWrong, set `LESSWRONG_PROXY_URL`; otherwise `PIPELINE_PROXY_URL` is reused for direct GraphQL, cached-cookie requests, and the Playwright browser fallback.
 
@@ -378,7 +377,7 @@ You can reference environment variables in your YAML config using `${VAR_NAME}` 
 ```bash
 export ANTHROPIC_API_KEY="your-key-here"
 export GOOGLE_API_KEY="your-key-here"
-export TWITTERAPI_IO_KEY="your-key-here"  # Optional, for Twitter collection
+export SOCIALDATA_API_KEY="your-key-here"  # Optional, for Twitter collection
 export SCRAPECREATORS_API_KEY="your-key-here"  # For Reddit collection
 ```
 
@@ -386,7 +385,7 @@ export SCRAPECREATORS_API_KEY="your-key-here"  # For Reddit collection
 |----------|-------------|----------|
 | `ANTHROPIC_API_KEY` | Anthropic API key | Yes |
 | `GOOGLE_API_KEY` | Google AI API key | No (hero images) |
-| `TWITTERAPI_IO_KEY` | TwitterAPI.io key ($0.15/1000 tweets) | No |
+| `SOCIALDATA_API_KEY` | SocialData key ($0.20/1000 tweets) | No |
 | `SCRAPECREATORS_API_KEY` | ScrapeCreators key for Reddit (~$0.99/1000 calls) | For Reddit |
 | `REDDIT_PROXY_URL` | Legacy; no longer used for Reddit (ScrapeCreators has its own routing) | No |
 | `REDDIT_USER_AGENT` | User-Agent for Reddit requests | No |
@@ -451,7 +450,7 @@ Edit files in `config/`:
 |-------------|-------------|--------|
 | RSS feeds | `rss_feeds.txt` | One URL per line |
 | Research blogs | `research_feeds.txt` | LessWrong, AI Alignment Forum URLs |
-| Twitter | `twitter_accounts.txt` | Usernames (requires TWITTERAPI_IO_KEY) |
+| Twitter | `twitter_accounts.txt` | Usernames (requires SOCIALDATA_API_KEY) |
 | Bluesky | `bluesky_accounts.txt` | Handles (e.g., `karpathy.bsky.social`) |
 | Mastodon | `mastodon_accounts.txt` | Full addresses (e.g., `user@mastodon.social`) |
 | Reddit | `reddit_subreddits.txt` | Subreddit names |
@@ -540,7 +539,7 @@ Each pipeline run tracks collection status per source:
 |----------|---------|-------------------|
 | **News** | 26 curated RSS/Atom feeds + linked articles | RSS/Atom + LLM-guided link following |
 | **Research** | 19 research feeds + 7 arXiv categories | RSS/Atom + arXiv RSS/OAI-PMH + LessWrong GraphQL |
-| **Social** | Twitter, Bluesky, Mastodon | TwitterAPI.io + free APIs |
+| **Social** | Twitter, Bluesky, Mastodon | SocialData + free APIs |
 | **Reddit** | Configurable subreddits | ScrapeCreators API (listings + post comments) |
 
 ### Frontend Features
@@ -771,7 +770,7 @@ python3 scripts/regenerate_hero.py 2026-01-06 -e "Add a coffee cup to the scene"
 |---------|----------|------|---------|
 | Anthropic API | Yes | Pay-per-token | LLM analysis |
 | Google AI | No | Pay-per-image | Hero images |
-| TwitterAPI.io | No | $0.15/1000 tweets | Twitter collection |
+| SocialData | No | $0.20/1000 tweets | Twitter collection |
 | Mullvad | No | Subscription | Optional hosted-runner egress proxy |
 
 ---

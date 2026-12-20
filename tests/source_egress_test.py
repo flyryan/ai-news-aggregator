@@ -33,7 +33,7 @@ class SourceEgressTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, {
             'HTTPS_PROXY': PROXY, 'ALL_PROXY': PROXY, 'PIPELINE_PROXY_URL': PROXY,
-            'NO_PROXY': 'api.scrapecreators.com,api.twitterapi.io',
+            'NO_PROXY': 'api.scrapecreators.com,api.socialdata.tools',
         }, clear=True))
         self.enterContext(patch.object(source_egress.time, 'sleep'))
         self.send = self.enterContext(patch.object(requests.adapters.HTTPAdapter, 'send'))
@@ -43,30 +43,27 @@ class SourceEgressTests(unittest.TestCase):
     def routes(self):
         return [c.kwargs['proxies'].get('https') for c in self.send.call_args_list]
 
-    def test_twitter_retries_same_page_then_starts_next_page_and_balance_direct(self):
-        self.enterContext(patch.object(social_gatherer, 'TWITTERAPI_IO_KEY', 'test'))
-        g = social_gatherer.SocialGatherer(**self.args)
+    def test_twitter_retries_same_page_then_starts_next_page_direct(self):
+        client = social_gatherer.SocialDataClient('test')
         self.send.side_effect = [
-            response(503), requests.ReadTimeout(), response(body={'tweets': []}),
-            response(body={'tweets': []}), response(503), response(body={'recharge_credits': 20}),
+            response(503), requests.ReadTimeout(), response(body={'tweets': []}), response(body={'tweets': []}),
         ]
-        g._twitter_page({'cursor': 'same'}, {}, 1, 2)
-        g._twitter_page({'cursor': 'next'}, {}, 1, 3)
-        self.assertEqual(g._fetch_twitter_balance(), 20)
-        self.assertEqual(self.routes(), [None, PROXY, PROXY, None, None, PROXY])
-        calls = self.send.call_args_list[:4]
+        client._get('search', {'cursor': 'same'}, 'page 2')
+        client._get('search', {'cursor': 'next'}, 'page 3')
+        self.assertEqual(self.routes(), [None, PROXY, PROXY, None])
+        calls = self.send.call_args_list
         self.assertEqual([c.kwargs['timeout'] for c in calls], [(10, 60)] * 4)
         self.assertEqual(len({c.args[0].url for c in calls[:3]}), 1)
-        self.assertEqual(g._twitter_calls, 4)
+        self.assertEqual(client.calls, 4)
 
     def test_exact_host_and_global_exclusions_keep_all_twitter_attempts_direct(self):
-        g = social_gatherer.SocialGatherer(**self.args)
-        for excluded, retry in [('other.test, API.TWITTERAPI.IO.', None), ('*', None),
-                                ('twitterapi.io', PROXY)]:
+        client = social_gatherer.SocialDataClient("test")
+        for excluded, retry in [('other.test, API.SOCIALDATA.TOOLS.', None), ('*', None),
+                                ('socialdata.tools', PROXY)]:
             with self.subTest(excluded=excluded), patch.dict(os.environ, {'PIPELINE_NO_FALLBACK_HOSTS': excluded}):
                 self.send.reset_mock()
                 self.send.side_effect = [response(503), response(503), response(body={'tweets': []})]
-                g._twitter_page({}, {}, 1, 1)
+                client._get('search', {}, 'page 1')
                 self.assertEqual(self.routes(), [None, retry, retry])
 
     def test_scrapecreators_budget_and_explicit_primary(self):

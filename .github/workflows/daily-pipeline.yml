@@ -75,7 +75,6 @@ jobs:
       NEWS_RELEVANCE_PROVIDER: ${{ vars.NEWS_RELEVANCE_PROVIDER || 'llm' }}
       TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
       GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
-      TWITTERAPI_IO_KEY: ${{ secrets.TWITTERAPI_IO_KEY }}
       SCRAPECREATORS_API_KEY: ${{ secrets.SCRAPECREATORS_API_KEY }}
       SCRAPECREATORS_BASE: ${{ vars.SCRAPECREATORS_BASE || 'https://api.scrapecreators.com' }}
       SCRAPECREATORS_PROXY_URL: ${{ secrets.SCRAPECREATORS_PROXY_URL }}
@@ -670,7 +669,7 @@ jobs:
         if: steps.schedule_gate.outputs.should_run == 'true'
         env:
           SOCIALDATA_API_KEY: ${{ secrets.SOCIALDATA_API_KEY }}
-          SOCIALDATA_MAX_CALLS: ${{ vars.SOCIALDATA_MAX_CALLS || '40' }}
+          SOCIALDATA_MAX_CALLS: ${{ vars.SOCIALDATA_MAX_CALLS || '650' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -682,7 +681,7 @@ jobs:
             export https_proxy="$PIPELINE_PROXY_URL"
             export http_proxy="$PIPELINE_PROXY_URL"
             # The Reddit and Twitter API clients also disable ambient proxies themselves.
-            export NO_PROXY="localhost,127.0.0.1,::1,api.scrapecreators.com,api.twitterapi.io"
+            export NO_PROXY="localhost,127.0.0.1,::1,api.scrapecreators.com,api.socialdata.tools"
             export no_proxy="$NO_PROXY"
             echo "Pipeline-wide proxy is configured."
           fi

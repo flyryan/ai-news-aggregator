@@ -300,7 +300,7 @@ frontend/                       # Svelte SPA frontend
 
 ### External Dependencies
 - **Anthropic SDK** - Direct Claude API with adaptive thinking support (Bearer auth)
-- **TwitterAPI.io** - Twitter/X data collection ($0.15/1000 tweets)
+- **SocialData** - Twitter/X data collection ($0.20/1000 tweets)
 - **ScrapeCreators API** - Reddit data collection (~$0.99/1000 calls; 1 call = 1 credit). Replaces the dead free Reddit `.json` endpoint; unblocks Reddit server-side. Requires `SCRAPECREATORS_API_KEY`.
 - **Bluesky Public API** - Free, no auth required
 - **Mastodon Public API** - Free, no auth required
@@ -312,7 +312,8 @@ frontend/                       # Svelte SPA frontend
 ANTHROPIC_API_BASE    # Anthropic API endpoint (no /v1 suffix)
 ANTHROPIC_API_KEY     # Bearer token for authentication
 ANTHROPIC_MODEL       # Legacy single-provider model name (default: claude-5-opus-aws)
-TWITTERAPI_IO_KEY     # TwitterAPI.io API key
+SOCIALDATA_API_KEY    # SocialData Twitter search and timeline recovery
+SOCIALDATA_MAX_CALLS  # HTTP attempts per run including retries (default 650, 0 disables)
 SCRAPECREATORS_API_KEY # ScrapeCreators API key for Reddit collection (required for Reddit data)
 SCRAPECREATORS_BASE   # ScrapeCreators base URL (default: https://api.scrapecreators.com)
 SCRAPECREATORS_PROXY_URL # Optional proxy for ScrapeCreators traffic only; default direct (ignores ALL_PROXY)
@@ -548,7 +549,7 @@ the fact, and phase boundaries are reconstructed. Live runs measure all of it.
 - **arXiv Monday catch-up**: Monday additionally sweeps Sat-Sun over OAI-PMH for stragglers, but only *after* RSS has supplied Monday's papers, and the sweep is best-effort — it can never discard what RSS returned. Measured 2026-08-17: a Sat→Mon OAI query returned 842 `cs` records, **all** datestamped Monday, so the weekend leg is normally empty by construction (arXiv makes no Fri/Sat-night announcements). Before 2026-08-17 Monday was OAI-*only*; when that endpoint stalled, the day published with zero arXiv papers and a green status. OAI-PMH is now retried (`ARXIV_OAI_MAX_ATTEMPTS`) with a bounded deadline, and an incomplete harvest marks the research source `partial` instead of `success`.
 - **LessWrong**: Uses GraphQL for date-range collection because RSS only exposes the newest posts. The helper tries direct GraphQL, cached cookies, and a Playwright browser warm-up. `LESSWRONG_PROXY_URL` can target only this source; otherwise `PIPELINE_PROXY_URL` is reused.
 - **Reddit (ScrapeCreators)**: The free Reddit `.json` endpoint and OAuth are dead, so Reddit collects via the ScrapeCreators API (`x-api-key`). Listings page `sort=new` newest→oldest and stop once the coverage window is passed (credit-cheap, complete; `REDDIT_MAX_PAGES` safety cap). The top `REDDIT_BODY_TOP_N` posts/sub are enriched via one `post/comments` call: self posts get their `selftext`; high-discussion link posts get a digest of top community comments (analyzer `content`). A hard `REDDIT_CREDIT_BUDGET` aborts calls gracefully if exceeded. Egress is direct (`trust_env=False`), bypassing the pipeline proxy/Mullvad. `sort=new` backfill of dates >2 days old is depth-limited and logs a warning.
-- **External API Usage**: Non-LLM paid APIs report per-run usage and live balance into the end-of-run cost summary (and `cost_report_{date}.json` under `external_apis`): ScrapeCreators shows calls/credits-consumed/remaining-balance, and TwitterAPI.io shows calls/tweets/`recharge_credits` balance ($1 = 100,000 credits). Balance probes are free.
+- **External API Usage**: The cost report lists ScrapeCreators calls and remaining credits plus SocialData attempts, billed items and estimated cost.
 - **Link Following**: The News gatherer receives social posts and uses LLM to decide which linked articles to fetch.
 - **Link Enrichment**: Executive summaries, category summaries, and topic descriptions are enriched with internal links to referenced items. Links use format `/?date={date}&category={category}#item-{id}`.
 - **Date Semantics**: TARGET_DATE represents the report date. Coverage period is the day BEFORE the report date (00:00-23:59 ET). For example, TARGET_DATE=2026-01-05 generates a "January 5th report" covering news from January 4th.
@@ -567,7 +568,7 @@ the fact, and phase boundaries are reconstructed. Live runs measure all of it.
 - Research blogs: Add URLs to `config/research_feeds.txt` (LessWrong, AI Alignment Forum, etc.)
 - Bluesky: Add handles to `config/bluesky_accounts.txt` (e.g., `karpathy.bsky.social`)
 - Mastodon: Add accounts to `config/mastodon_accounts.txt` (format: `username@instance.social`)
-- Twitter: Add usernames to `config/twitter_accounts.txt` (requires TWITTERAPI_IO_KEY)
+- Twitter: Add usernames to `config/twitter_accounts.txt` (requires SOCIALDATA_API_KEY)
 - Reddit: Add subreddits to `config/reddit_subreddits.txt` (requires `SCRAPECREATORS_API_KEY`)
 
 ## Adding a New Agent

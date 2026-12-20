@@ -211,10 +211,10 @@ class SocialZeroSourceTests(unittest.TestCase):
         if twitter_exc is None:
             session.get.return_value.json.return_value = {'tweets': []}
             session.get.side_effect = None
-        with patch.object(social_mod, 'TWITTERAPI_IO_KEY', twitter_key), \
-                patch.object(social_mod, '_twitter_get', session.get), \
+        session.get.return_value.status_code = 200
+        g._socialdata = social_mod.SocialDataClient(twitter_key) if twitter_key else None
+        with patch('agents.gatherers.socialdata.routed_get', session.get), \
                 patch.object(social_mod.time, 'sleep'), \
-                patch.object(g, '_fetch_twitter_balance', return_value=None), \
                 patch.object(g, '_fetch_bluesky_user', side_effect=bluesky), \
                 patch.object(g, '_fetch_mastodon_user', side_effect=mastodon), \
                 patch.object(g, 'save_to_file'):
@@ -226,7 +226,8 @@ class SocialZeroSourceTests(unittest.TestCase):
             self._run(g, twitter_exc=requests.exceptions.ConnectTimeout('SOCKS'))
             row = g.collection_status['twitter']
             self.assertEqual(row['status'], 'failed')
-            self.assertEqual(row['error'], '1/1 search batches incomplete (connect timeout after 3 attempts)')
+            self.assertIn('1/1 search batches incomplete (connect timeout after 3 attempts', row['error'])
+            self.assertIn('someone', row['error'])
             self.assertEqual(row['count'], 0)
 
     def test_twitter_clean_zero_tweets_is_success(self):
