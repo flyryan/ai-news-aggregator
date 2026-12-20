@@ -7,9 +7,10 @@ Combines RSS collection with smart link following from social media posts.
 import asyncio
 import logging
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Optional
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
+from zoneinfo import ZoneInfo
 
 import feedparser
 import requests
@@ -22,6 +23,10 @@ from ..llm_client import AnthropicClient
 from .link_follower import LinkFollower
 
 logger = logging.getLogger(__name__)
+
+DECODER_FEED = "https://the-decoder.com/feed/"
+DECODER_MAX_PAGES = 10
+EASTERN = ZoneInfo("America/New_York")
 
 NEWS_USER_AGENT = os.getenv(
     "NEWS_USER_AGENT",
@@ -142,7 +147,7 @@ class NewsGatherer(BaseGatherer):
             """
             with self.time_step('news', step_label_for_url(getattr(spec, 'url', spec))) as step:
                 try:
-                    articles = self._fetch_feed(spec, raise_errors=True)
+                    articles = self._fetch_feed(spec, raise_errors=True, step=step)
                 except Exception as e:
                     # A fetch that threw is a failed step, not an empty feed. The
                     # step record is what lets `step_failure_reasons` tell a dead
@@ -168,7 +173,68 @@ class NewsGatherer(BaseGatherer):
 
         return articles
 
-    def _fetch_feed(self, feed, raise_errors: bool = False) -> List[CollectedItem]:
+    def _read_feed_page(self, url, use_proxy):
+        if use_proxy is False:
+            return get_with_retry(url, session=self.direct_session, timeout=30, read=read_feed)
+        response = self.feed_session.get(url, timeout=30)
+        response.raise_for_status()
+        if url.split('?', 1)[0] == DECODER_FEED:
+            # An HTML challenge on a later page must not look like the end of the feed.
+            return read_feed(response)
+        return feedparser.parse(response.content, response_headers={
+            "content-type": response.headers.get("content-type", "")
+        })
+
+    def _decoder_entries(self, first_page, use_proxy, step):
+        """Walk The Decoder's newest-first WordPress feed, including late reruns."""
+        seen = set()
+        page = first_page
+        for number in range(1, DECODER_MAX_PAGES + 1):
+            if number > 1:
+                try:
+                    page = self._read_feed_page(f"{DECODER_FEED}?paged={number}", use_proxy)
+                except Exception as exc:
+                    reason = f"page {number} failed ({type(exc).__name__})"
+                    break
+            if not page.entries:
+                return
+
+            previous_count = len(seen)
+            past_start = False
+            for entry in page.entries:
+                stamp = entry.get('published_parsed') or entry.get('updated_parsed')
+                link = entry.get('link')
+                if not stamp or not link or link in seen:
+                    continue
+                # feedparser normalizes to UTC. The report window is Eastern wall time.
+                try:
+                    utc = datetime(*stamp[:6], tzinfo=timezone.utc)
+                    published = utc.astimezone(EASTERN).replace(tzinfo=None)
+                except (ValueError, OverflowError, TypeError):
+                    logger.warning("Skipping invalid date on The Decoder page %d", number)
+                    continue
+                seen.add(link)
+                if published < self.start_time:
+                    past_start = True
+                yield entry, published
+
+            # Finish the entire boundary page. A page of only newer posts still
+            # needs a follow-up, even when it contributed zero articles.
+            if past_start:
+                return
+            if len(seen) == previous_count:
+                reason = f"page {number} returned no new dated links"
+                break
+        else:
+            reason = f"reached the {DECODER_MAX_PAGES}-page limit"
+
+        message = f"The Decoder pagination incomplete: {reason}"
+        logger.warning(message)
+        self.note_degradation(message)
+        if step is not None:
+            step.status = 'partial'
+
+    def _fetch_feed(self, feed, raise_errors: bool = False, *, step=None) -> List[CollectedItem]:
         """Fetch and parse a single RSS feed.
 
         Accepts a FeedSpec (preferred) or a bare URL string. When a proxy is
@@ -176,7 +242,8 @@ class NewsGatherer(BaseGatherer):
 
         With ``raise_errors`` a fetch/parse failure propagates instead of being
         logged and returned as an empty list, so the caller can record the feed as
-        failed. Per-entry errors are still tolerated either way.
+        failed. A failed continuation keeps earlier results and marks the step
+        partial. Per-entry errors are still tolerated either way.
         """
         articles = []
 
@@ -184,14 +251,7 @@ class NewsGatherer(BaseGatherer):
         feed_url = getattr(feed, 'url', feed)
         use_proxy = getattr(feed, 'use_proxy', None)
         try:
-            if use_proxy is False:
-                feed = get_with_retry(feed_url, session=self.direct_session, timeout=30, read=read_feed)
-            else:
-                response = self.feed_session.get(feed_url, timeout=30)
-                response.raise_for_status()
-                feed = feedparser.parse(response.content, response_headers={
-                    "content-type": response.headers.get("content-type", "")
-                })
+            feed = self._read_feed_page(feed_url, use_proxy)
 
             if feed.bozo:
                 # CharacterEncodingOverride is benign - feedparser handles it correctly
@@ -203,10 +263,14 @@ class NewsGatherer(BaseGatherer):
 
             feed_title = feed.feed.get('title', 'Unknown Source')
 
-            for entry in feed.entries:
+            if feed_url == DECODER_FEED:
+                entries = self._decoder_entries(feed, use_proxy, step)
+            else:
+                entries = ((entry, None) for entry in feed.entries)
+
+            for entry, pub_date in entries:
                 try:
-                    # Parse publication date
-                    pub_date = self._parse_date(
+                    pub_date = pub_date or self._parse_date(
                         entry.get('published_parsed') or entry.get('updated_parsed')
                     )
 
