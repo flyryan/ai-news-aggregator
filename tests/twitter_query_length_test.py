@@ -1,4 +1,4 @@
-"""Batched SocialData queries must include each valid handle exactly once."""
+"""Twitter account selection and fallback query bounds on the real account list."""
 import os
 import re
 import unittest
@@ -6,95 +6,52 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from agents.gatherers import social_gatherer as social_mod
-from agents.gatherers.social_gatherer import (
-    TWITTER_QUERY_MAX_CHARS,
-    SocialGatherer,
-    build_twitter_queries,
-)
-
-ROOT = Path(__file__).resolve().parents[1]
-SINCE, UNTIL = 1794632400, 1794718800
+from agents.gatherers import social_gatherer as social
 
 
-def _configured_accounts():
-    lines = (ROOT / 'config' / 'twitter_accounts.txt').read_text().splitlines()
-    return [l.strip() for l in lines if l.strip() and not l.strip().startswith('#')]
+class TwitterHandleTests(unittest.TestCase):
+    def test_invalid_handles_are_skipped_and_case_variants_are_deduplicated(self):
+        with self.assertLogs(social.logger, level='WARNING') as logs:
+            handles = social.twitter_handles([' @Good_one ', 'good_ONE', 'SebastianRaschka', 'bad-dash'])
+        self.assertEqual(handles, ['good_one'])
+        self.assertEqual(len(logs.output), 2)
+        self.assertEqual(social.twitter_handles([]), [])
 
+    def test_configured_accounts_cold_warm_and_fallback(self):
+        config = Path(__file__).resolve().parents[1] / 'config'
+        accounts = [l.strip() for l in (config / 'twitter_accounts.txt').read_text().splitlines()
+                    if l.strip() and not l.strip().startswith('#')]
+        self.assertTrue(all(re.fullmatch(r'@?[a-zA-Z0-9_]{1,15}', h) for h in accounts))
+        ids = {h: str(i) for i, h in enumerate(social.twitter_handles(accounts), 1)}
+        self.assertTrue(ids)
 
-def _handles_in(query):
-    return re.findall(r'from:([A-Za-z0-9_]+)', query)
+        def respond(url, **kwargs):
+            r = Mock(status_code=200)
+            if url.endswith('/tweets-and-replies') or url.endswith('/search'):
+                r.json.return_value = {'tweets': []}
+            else:
+                handle = url.rsplit('/', 1)[-1]
+                r.json.return_value = {'screen_name': handle, 'id_str': ids[handle]}
+            return r
 
-
-class BuildTwitterQueriesTests(unittest.TestCase):
-    def test_configured_accounts_fit_the_limit_and_all_appear_once(self):
-        accounts = _configured_accounts()
-        queries = build_twitter_queries(accounts, SINCE, UNTIL)
-        for query in queries:
-            self.assertLessEqual(len(query), TWITTER_QUERY_MAX_CHARS, query)
-        sent = [h for q in queries for h in _handles_in(q)]
-        self.assertCountEqual([h.lower() for h in sent], {a.lstrip('@').lower() for a in accounts})
-
-    def test_configured_accounts_are_valid_handles(self):
-        bad = [a for a in _configured_accounts()
-               if not re.fullmatch(r'@?[A-Za-z0-9_]{1,15}', a)]
-        self.assertEqual(bad, [], 'these can never match a from: clause')
-
-    def test_the_chunk_that_was_rejected_now_splits(self):
-        # The exact 25 accounts that produced the 523-character query.
-        chunk2 = ['lexfridman', 'goodfellow_ian', 'percyliang', 'ilyasut', 'noamshazeer',
-                  '_jasonwei', 'AlecRad', 'ch402', 'janleike', 'dpkingma', 'NeelNanda5',
-                  'OriolVinyalsML', 'hugo_larochelle', 'ZoubinGhahrama1', 'sirbayes',
-                  'shakir_za', 'TheGregYang', 'igorbabuschkin', 'GuillaumeLample',
-                  'LacroixTimothee', 'nickfrosst', 'Nils_Reimers', 'lilianweng',
-                  'DaniYogatama', 'YiTayML']
-        old = f"({' OR '.join('from:' + u for u in chunk2)}) since_time:{SINCE} until_time:{UNTIL}"
-        self.assertGreater(len(old), TWITTER_QUERY_MAX_CHARS)
-        queries = build_twitter_queries(chunk2, SINCE, UNTIL)
-        self.assertGreater(len(queries), 1)
-        self.assertTrue(all(len(q) <= TWITTER_QUERY_MAX_CHARS for q in queries))
-        self.assertEqual([h for q in queries for h in _handles_in(q)], chunk2)
-
-    def test_a_query_exactly_at_the_limit_is_kept_whole(self):
-        whole = f"(from:aaa OR from:bbb) since_time:{SINCE} until_time:{UNTIL}"
-        self.assertEqual(
-            build_twitter_queries(['aaa', 'bbb'], SINCE, UNTIL, max_chars=len(whole)), [whole])
-        self.assertEqual(
-            len(build_twitter_queries(['aaa', 'bbb'], SINCE, UNTIL, max_chars=len(whole) - 1)), 2)
-
-    def test_invalid_handles_are_dropped_with_a_warning(self):
-        with self.assertLogs(social_mod.logger, level='WARNING') as logs:
-            queries = build_twitter_queries(['@good_one', 'SebastianRaschka', 'bad-dash'], SINCE, UNTIL)
-        self.assertEqual(queries, [f"(from:good_one) since_time:{SINCE} until_time:{UNTIL}"])
-        self.assertEqual(sum('Skipping invalid Twitter handle' in l for l in logs.output), 2)
-
-    def test_no_accounts_no_queries(self):
-        self.assertEqual(build_twitter_queries([], SINCE, UNTIL), [])
-
-
-class TwitterSearchSendsBoundedQueriesTests(unittest.TestCase):
-    def test_every_request_is_within_the_limit_and_covers_every_account(self):
-        accounts = _configured_accounts()
-        with TemporaryDirectory() as temp:
-            for name, rows in (('twitter_accounts.txt', accounts),
-                               ('bluesky_accounts.txt', ['# none']),
-                               ('mastodon_accounts.txt', ['# none'])):
-                with open(os.path.join(temp, name), 'w') as handle:
-                    handle.write('\n'.join(rows) + '\n')
-            get = Mock()
-            get.return_value.status_code = 200
-            get.return_value.json.return_value = {'tweets': []}
-            with patch.dict(os.environ, {'SOCIALDATA_API_KEY': 'key'}), patch('agents.gatherers.socialdata.routed_get', get):
-                g = SocialGatherer(config_dir=temp, data_dir=temp, target_date='2026-11-15')
+        with TemporaryDirectory() as temp, patch.dict(os.environ, {
+                'SOCIALDATA_API_KEY': 'key', 'SOCIALDATA_MAX_CALLS': '650'}), patch(
+                'agents.gatherers.socialdata.routed_get', side_effect=respond) as get:
+            for warm in (False, True):
+                get.reset_mock()
+                g = social.SocialGatherer(config_dir=config, data_dir=temp, target_date='2026-11-15')
                 g._collect_twitter()
-        queries = [call.kwargs['params']['query'] for call in get.call_args_list]
-        self.assertTrue(queries)
-        for query in queries:
-            self.assertLessEqual(len(query), TWITTER_QUERY_MAX_CHARS, query)
-        self.assertCountEqual([h.lower() for q in queries for h in _handles_in(q)],
-                              {a.lstrip('@').lower() for a in accounts})
-        self.assertNotIn(g.collection_status['twitter']['status'], ('failed', 'partial'))
-
-
-if __name__ == '__main__':
-    unittest.main()
+                self.assertEqual(g.collection_status['twitter']['status'], 'success')
+                urls = [call.args[0] for call in get.call_args_list]
+                self.assertFalse(any(url.endswith('/search') for url in urls))
+                self.assertCountEqual([url.split('/')[-2] for url in urls if url.endswith('/tweets-and-replies')],
+                                      ids.values())
+                self.assertEqual(len(urls), len(ids) if warm else 2 * len(ids))
+            get.reset_mock()
+            with patch.object(social.SocialDataClient, 'posts', side_effect=social.SocialDataError('unavailable')):
+                g = social.SocialGatherer(config_dir=config, data_dir=temp, target_date='2026-11-15')
+                g._collect_twitter()
+            queries = [c.kwargs['params']['query'] for c in get.call_args_list]
+            self.assertCountEqual([q.split()[0] for q in queries], ['from:' + h for h in ids])
+            self.assertTrue(all(q.count('from:') == 1 and len(q) <= 300 for q in queries))
+            self.assertEqual(g.collection_status['twitter']['status'], 'success')

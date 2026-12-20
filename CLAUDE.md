@@ -312,7 +312,7 @@ frontend/                       # Svelte SPA frontend
 ANTHROPIC_API_BASE    # Anthropic API endpoint (no /v1 suffix)
 ANTHROPIC_API_KEY     # Bearer token for authentication
 ANTHROPIC_MODEL       # Legacy single-provider model name (default: claude-5-opus-aws)
-SOCIALDATA_API_KEY    # SocialData Twitter search and timeline recovery
+SOCIALDATA_API_KEY    # SocialData Twitter timelines and search fallback
 SOCIALDATA_MAX_CALLS  # HTTP attempts per run including retries (default 650, 0 disables)
 SCRAPECREATORS_API_KEY # ScrapeCreators API key for Reddit collection (required for Reddit data)
 SCRAPECREATORS_BASE   # ScrapeCreators base URL (default: https://api.scrapecreators.com)

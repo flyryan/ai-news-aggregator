@@ -97,15 +97,18 @@ control same-day suppression. Persistent outages re-alert on each report date. T
 receiver's authenticated readiness probe sends no notification; actual alerts go directly
 to the existing private Signal recipient without depending on an LLM credential.
 
-Twitter collection uses SocialData Latest search with Eastern coverage boundaries.
-Search batches run with up to four workers. Each page gets up to three attempts
-with 10-second connect and 60-second read timeouts. Transient failures retry
-the same cursor. Exhausted transport or server errors and incomplete pagination
-trigger public tweets-and-replies timeline recovery for that batch (20 pages
-per account). Posts are deduplicated by ID. The Twitter status records recovered
-pages, recovered batches, unavailable profiles and unresolved handles.
-Search and recovery share one request budget including retries. The cost report
-counts returned posts and profiles, including duplicates.
+Twitter reads SocialData tweets-and-replies timelines first, with up to four workers
+and 20 pages per account. Each page gets up to three attempts with 10-second
+connect and 60-second read timeouts. Transient failures retry the same cursor.
+The collector caches verified public account IDs and pinned post IDs for seven
+days in `data/health/socialdata-accounts.json`. The workflow restores and saves
+this directory. A stale ID or identity mismatch triggers one fresh profile lookup.
+After the timeline pass, only unresolved handles use individual Latest searches
+(up to 40 pages each). Missing and protected profiles skip search. The collector
+keeps partial results, deduplicates by post ID, and applies Eastern coverage
+boundaries to both paths. The Twitter row records unavailable accounts and
+per-handle fallback outcomes. Both paths share one request budget including
+retries. The cost report counts returned posts and profiles, including duplicates.
 
 Analysis normalizes HTML entities, whitespace and quote typography for title checks,
 but preserves exact source IDs. Ambiguous rows are retried separately while validated
@@ -252,7 +255,7 @@ frontend/                       # Svelte SPA frontend
 ANTHROPIC_API_BASE    # Anthropic API endpoint (no /v1 suffix)
 ANTHROPIC_API_KEY     # Bearer token for authentication
 ANTHROPIC_MODEL       # Legacy single-provider model name (default: claude-5-opus-aws)
-SOCIALDATA_API_KEY    # SocialData Twitter search and timeline recovery
+SOCIALDATA_API_KEY    # SocialData Twitter timelines and search fallback
 SOCIALDATA_MAX_CALLS  # HTTP attempts per run including retries (default 650, 0 disables)
 SCRAPECREATORS_API_KEY # ScrapeCreators API key for Reddit collection (required for Reddit data)
 SCRAPECREATORS_BASE   # ScrapeCreators base URL (default: https://api.scrapecreators.com)

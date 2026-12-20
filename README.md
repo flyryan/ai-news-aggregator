@@ -216,7 +216,7 @@ Set these on the publishing repository:
 | `PIPELINE_PROVIDERS_YAML` | Full contents of ignored `config/providers.yaml`; preferred for production because it preserves the exact provider mode and image settings |
 | `ANTHROPIC_API_KEY` | LLM/proxy API key, also used by the fallback generated provider config |
 | `ANTHROPIC_API_BASE` | OpenAI-compatible proxy base URL when used |
-| `SOCIALDATA_API_KEY` | Twitter/X search and account timeline recovery. `SOCIALDATA_MAX_CALLS` caps requests per run (default 650 including retries, 0 disables). |
+| `SOCIALDATA_API_KEY` | Twitter/X timelines and per-account search fallback. `SOCIALDATA_MAX_CALLS` caps requests per run (default 650 including retries, 0 disables). |
 | `SCRAPECREATORS_API_KEY` | Reddit collection via the ScrapeCreators API (replaces the dead free Reddit `.json` endpoint); required for Reddit data |
 | `REDDIT_PROXY_URL` | Legacy proxy for direct Reddit requests; no longer used by the Reddit gatherer (ScrapeCreators has its own routing) |
 | `LESSWRONG_PROXY_URL` | Optional HTTP(S) or SOCKS proxy URL for LessWrong GraphQL/browser fallback requests |
@@ -295,7 +295,16 @@ Runtime scrape data, checkpoints, and logs under `data/**` and `logs/**` stay ig
 
 The Reddit gatherer collects via the **ScrapeCreators API** (`SCRAPECREATORS_API_KEY`), which unblocks Reddit server-side. Reddit's free `.json` endpoint and OAuth are both dead, so this is required for Reddit data. ScrapeCreators uses a direct primary route. An explicit `SCRAPECREATORS_PROXY_URL` selects a different primary. Every listing or detail attempt counts toward the existing credit cap, including attempts on the fallback route. Per-run credit usage and the remaining balance appear in the cost summary.
 
-The hosted collector tries the direct route first for SocialData search and timelines, ScrapeCreators, Bluesky, the tested Mastodon instances (`mastodon.social` and `dair-community.social`), the arXiv export and OAI-PMH APIs, and feeds marked `proxy=off` (Berkeley BAIR and Artificial Intelligence News). After a retryable failure, the remaining attempts for that request use `PIPELINE_PROXY_URL` when available. Each new page or request starts on its primary route. Twitter retains three attempts with a 10-second connect timeout and a 60-second read timeout. A feed challenge page counts as a fetch failure, while valid empty feeds are accepted.
+Twitter/X collection reads each configured account’s public tweets and replies first.
+The first run resolves handles to numeric IDs. Later runs reuse verified IDs and
+pinned post IDs from `data/health/socialdata-accounts.json` for up to seven days.
+The daily workflow persists this file in its source health cache. If an ID stops
+working or the account identity changes, the collector refreshes the mapping.
+After all timelines finish, SocialData Latest search retries only incomplete
+accounts. Missing and protected profiles are listed separately. Both paths share
+the 650-attempt default budget and deduplicate posts by ID.
+
+The hosted collector tries the direct route first for SocialData timelines and search, ScrapeCreators, Bluesky, the tested Mastodon instances (`mastodon.social` and `dair-community.social`), the arXiv export and OAI-PMH APIs, and feeds marked `proxy=off` (Berkeley BAIR and Artificial Intelligence News). After a retryable failure, the remaining attempts for that request use `PIPELINE_PROXY_URL` when available. Each new page or request starts on its primary route. Twitter retains three attempts with a 10-second connect timeout and a 60-second read timeout. A feed challenge page counts as a fetch failure, while valid empty feeds are accepted.
 
 Set the GitHub Actions repository variable `PIPELINE_NO_FALLBACK_HOSTS` to comma-separated exact hostnames, e.g. `api.socialdata.tools,bair.berkeley.edu`, to keep all attempts for those hosts on their primary route. Set it to `*` to pin every source to its primary route. The same variable can be set in the local process environment. An empty value enables fallback for the direct-first sources. LessWrong, arXiv RSS and the other default-routed feeds continue through the configured proxy. The RSS gatherer fetches feeds with `requests`, so SOCKS proxy URLs are honored when `PySocks` is installed. LLM clients bypass those proxy environment variables by default; set `LLM_TRUST_ENV_PROXY=true` only when LLM traffic should also use the runner proxy.
 

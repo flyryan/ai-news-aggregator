@@ -209,24 +209,27 @@ class SocialZeroSourceTests(unittest.TestCase):
         session = Mock()
         session.get.side_effect = twitter_exc
         if twitter_exc is None:
-            session.get.return_value.json.return_value = {'tweets': []}
+            session.get.return_value.json.side_effect = [
+                {'id_str': '123', 'screen_name': 'someone'}, {'tweets': []},
+            ]
             session.get.side_effect = None
         session.get.return_value.status_code = 200
         g._socialdata = social_mod.SocialDataClient(twitter_key) if twitter_key else None
         with patch('agents.gatherers.socialdata.routed_get', session.get), \
-                patch.object(social_mod.time, 'sleep'), \
+                patch('agents.gatherers.socialdata.time.sleep'), \
                 patch.object(g, '_fetch_bluesky_user', side_effect=bluesky), \
                 patch.object(g, '_fetch_mastodon_user', side_effect=mastodon), \
                 patch.object(g, 'save_to_file'):
             return asyncio.run(g.gather())
 
-    def test_twitter_all_chunks_failed_is_not_overwritten_with_success(self):
+    def test_twitter_all_accounts_failed_is_not_overwritten_with_success(self):
         with TemporaryDirectory() as temp:
             g = self._gatherer(temp)
             self._run(g, twitter_exc=requests.exceptions.ConnectTimeout('SOCKS'))
             row = g.collection_status['twitter']
             self.assertEqual(row['status'], 'failed')
-            self.assertIn('1/1 search batches incomplete (connect timeout after 3 attempts', row['error'])
+            self.assertIn('1/1 accounts incomplete', row['error'])
+            self.assertIn('connect timeout after 3 attempts', row['socialdata_accounts']['someone'])
             self.assertIn('someone', row['error'])
             self.assertEqual(row['count'], 0)
 

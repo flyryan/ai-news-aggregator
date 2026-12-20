@@ -9,9 +9,8 @@ import asyncio
 import logging
 import os
 import re
-import time
-from datetime import datetime, timedelta
-from threading import Lock
+from datetime import datetime
+from pathlib import Path
 from typing import List, Dict, Any, Optional
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -21,60 +20,26 @@ from scripts.source_egress import get_with_retry
 
 from ..base import BaseGatherer, CollectedItem
 from .socialdata import (
-    DEFAULT_MAX_CALLS, EASTERN, SearchUnavailable, SocialDataClient, SocialDataError, UnavailableAccount,
+    DEFAULT_MAX_CALLS, SocialDataClient, SocialDataError, UnavailableAccount,
 )
 
 logger = logging.getLogger(__name__)
 
 DIRECT_MASTODON_HOSTS = {'mastodon.social', 'dair-community.social'}
 
-# Keep batches small enough to recover individual timelines if search fails.
-TWITTER_QUERY_MAX_CHARS = 300
-TWITTER_TIMELINE_TIME_LIMIT = 20 * 60
-
-# A Twitter handle is 1-15 letters, digits or underscores. Anything else can
-# never match a `from:` clause, so it only spends query length.
 _TWITTER_HANDLE_RE = re.compile(r'[A-Za-z0-9_]{1,15}')
 
 
-def build_twitter_queries(
-    usernames: List[str],
-    since_time: int,
-    until_time: int,
-    max_chars: int = TWITTER_QUERY_MAX_CHARS,
-) -> List[str]:
-    """Pack `from:` clauses into as few search queries as fit under `max_chars`.
-
-    Each query is `(from:a OR from:b ...) since_time:T until_time:T`. Invalid handles are
-    dropped with a warning rather than sent, since they cannot match anything.
-    """
-    suffix = f" since_time:{since_time} until_time:{until_time}"
-    queries: List[str] = []
-    clauses: List[str] = []
-    seen_handles = set()
-
-    def render(parts: List[str]) -> str:
-        return f"({' OR '.join(parts)}){suffix}"
-
+def twitter_handles(usernames):
+    """One worker per handle, regardless of case or a leading @."""
+    handles = {}
     for raw in usernames:
         handle = raw.strip().lstrip('@')
         if not _TWITTER_HANDLE_RE.fullmatch(handle):
-            logger.warning(
-                "Skipping invalid Twitter handle %r in twitter_accounts.txt "
-                "(handles are 1-15 letters, digits or underscores)", raw
-            )
+            logger.warning("Skipping invalid Twitter handle %r in twitter_accounts.txt", raw)
             continue
-        if handle.lower() in seen_handles:
-            continue
-        seen_handles.add(handle.lower())
-        clause = f"from:{handle}"
-        if clauses and len(render(clauses + [clause])) > max_chars:
-            queries.append(render(clauses))
-            clauses = []
-        clauses.append(clause)
-    if clauses:
-        queries.append(render(clauses))
-    return queries
+        handles[handle.lower()] = None
+    return list(handles)
 
 
 class SocialGatherer(BaseGatherer):
@@ -101,8 +66,6 @@ class SocialGatherer(BaseGatherer):
             'mastodon': {'status': 'pending', 'count': 0, 'error': None},
         }
 
-        self._recovery_lock = Lock()
-        self._timeline_deadline = None
         self._socialdata = None
         key = os.getenv('SOCIALDATA_API_KEY', '').strip()
         if key:
@@ -250,7 +213,7 @@ class SocialGatherer(BaseGatherer):
         tweets_by_id = {}
         row.update(status='pending', error=None, recovered_pages=0)
         try:
-            self._twitter_search(self.twitter_users, tweets_by_id)
+            self._twitter_timelines(tweets_by_id)
             if row['status'] == 'pending':
                 row['status'] = 'success'
         except Exception as exc:
@@ -264,91 +227,80 @@ class SocialGatherer(BaseGatherer):
             get_tracker().record_external_api(
                 "SocialData (Twitter)", calls=client.calls, items=client.tweets,
                 est_cost_usd=round((client.tweets + client.profiles) * 0.0002, 4),
-                note=f"{client.profiles} profiles read",
+                note=f"{client.profiles} profiles read, {client.cache_hits} cached IDs used",
             )
         except Exception as exc:
             logger.debug("Could not record SocialData usage: %s", type(exc).__name__)
         return list(tweets_by_id.values())
 
-    def _save_tweets(self, posts, tweets_by_id):
-        for tweet, published in posts:
-            item = self._parse_twitter_tweet(tweet, published)
-            tweets_by_id.setdefault(item.id, item)
-
-    def _recover_twitter_batch(self, handles, tweets_by_id):
+    def _twitter_timelines(self, tweets_by_id):
+        """Give every timeline a turn before spending the remaining budget on search."""
+        client = self._socialdata
         row = self.collection_status['twitter']
-        outcomes = row.setdefault('socialdata_accounts', {})
-        with self._recovery_lock:
-            if self._timeline_deadline is None:
-                self._timeline_deadline = time.monotonic() + TWITTER_TIMELINE_TIME_LIMIT
-        unresolved = []
-        for handle in handles:
-            try:
-                if time.monotonic() >= self._timeline_deadline:
-                    raise SocialDataError('timeline recovery deadline reached')
-                posts = self._socialdata.posts(handle, self.start_time, self.end_time)
-                self._save_tweets(posts, tweets_by_id)
-                outcomes[handle] = 'recovered'
-            except UnavailableAccount as exc:
-                row.setdefault('unavailable_accounts', {})[handle] = str(exc)
-            except (SocialDataError, ValueError, TypeError, KeyError, AttributeError) as exc:
-                reason = str(exc) if isinstance(exc, SocialDataError) else "invalid timeline data"
-                outcomes[handle] = reason
-                unresolved.append(handle)
-                logger.warning("SocialData could not finish @%s: %s", handle, reason)
-        if unresolved:
-            return f"{len(unresolved)}/{len(handles)} accounts unresolved ({', '.join(unresolved)})"
-        with self._recovery_lock:
-            row['recovered_batches'] = row.get('recovered_batches', 0) + 1
-        return None
+        handles = twitter_handles(self.twitter_users)
+        cache = Path(self.data_dir) / 'health' / 'socialdata-accounts.json'
+        client.load_profiles(cache, handles)
 
-    def _twitter_search(self, usernames, tweets_by_id):
-        """Search by Eastern report window, including late-evening posts dated tomorrow in UTC."""
-        since = int(self.start_time.replace(tzinfo=EASTERN).timestamp())
-        until = int((self.end_time + timedelta(microseconds=1)).replace(tzinfo=EASTERN).timestamp())
-        chunks = build_twitter_queries(usernames, since, until)
-
-        def fetch_batch(batch):
-            number, query = batch
-            batch_items = {}
-            handles = re.findall(r'from:([a-z0-9_]+)', query.lower())
-            error = None
-            with self.time_step('social_twitter', f'chunk {number}/{len(chunks)}') as step:
+        def fetch(handle, *, fallback=False):
+            method = client.search if fallback else client.posts
+            label = f"search @{handle}" if fallback else f"@{handle}"
+            items = {}
+            error = unavailable = None
+            with self.time_step('social_twitter', label) as step:
                 try:
-                    posts = self._socialdata.search(query, set(handles), self.start_time, self.end_time, number)
-                    self._save_tweets(posts, batch_items)
-                except (SearchUnavailable, ValueError, TypeError, KeyError, AttributeError) as exc:
-                    reason = str(exc) if isinstance(exc, SocialDataError) else 'invalid search data'
-                    logger.warning("Twitter batch %d: %s; trying account timelines", number, reason)
-                    error = self._recover_twitter_batch(handles, batch_items)
-                    if error:
-                        error = f"{reason}: {error}"
-                except SocialDataError as exc:
-                    error = str(exc)
-                step.items = len(batch_items)
-                if error:
-                    step.status = 'partial' if step.items else 'failed'
-                    logger.error("Twitter batch %d incomplete: %s", number, error)
-            return batch_items, error
+                    for tweet, published in method(handle, self.start_time, self.end_time):
+                        item = self._parse_twitter_tweet(tweet, published)
+                        items.setdefault(item.id, item)
+                except UnavailableAccount as exc:
+                    unavailable = str(exc)
+                except (SocialDataError, ValueError, TypeError, KeyError, AttributeError) as exc:
+                    error = str(exc) if isinstance(exc, SocialDataError) else 'invalid post data'
+                    logger.warning("Twitter %s incomplete: %s", label, error)
+                    step.status = 'partial' if items else 'failed'
+                step.items = len(items)
+            return handle, items, error, unavailable
 
-        failures = []
+        def merge(items):
+            for item_id, item in items.items():
+                tweets_by_id.setdefault(item_id, item)
+
+        failures = {}
+        unavailable = {}
+        outcomes = {}
         with ThreadPoolExecutor(max_workers=4) as pool:
-            for items, error in pool.map(fetch_batch, enumerate(chunks, 1)):
-                tweets_by_id.update(items)
-                if error:
-                    failures.append(error)
+            for handle, items, error, reason in pool.map(fetch, handles):
+                merge(items)
+                if reason:
+                    unavailable[handle] = reason
+                elif error:
+                    failures[handle] = error
+            client.save_profiles(cache)
+            logger.info("Twitter timelines: %d handles, %d cached IDs, %d unavailable, %d incomplete",
+                        len(handles), client.cache_hits, len(unavailable), len(failures))
+            if failures and not client.stop_reason and client.calls < client.max_calls:
+                for handle, items, error, _ in pool.map(lambda h: fetch(h, fallback=True), list(failures)):
+                    merge(items)
+                    if error:
+                        failures[handle] += f"; search: {error}"
+                    else:
+                        del failures[handle]
+                        outcomes[handle] = 'recovered by search'
+        if unavailable:
+            row['unavailable_accounts'] = unavailable
+        if outcomes or failures:
+            row['socialdata_accounts'] = {**outcomes, **failures}
         if failures:
-            reasons = ', '.join(sorted(set(failures)))
-            self.collection_status['twitter'].update(
-                status='failed' if len(failures) == len(chunks) and not tweets_by_id else 'partial',
-                error=f"{len(failures)}/{len(chunks)} search batches incomplete ({reasons})",
+            enabled = len(handles) - len(unavailable)
+            row.update(
+                status='failed' if len(failures) == enabled and not tweets_by_id else 'partial',
+                error=f"{len(failures)}/{enabled} accounts incomplete ({', '.join(failures)})",
             )
 
     def _parse_twitter_tweet(self, tweet, published):
         tweet_id = str(tweet.get('id_str') or tweet['id'])
         text = tweet.get('full_text') or tweet.get('text')
         if not isinstance(text, str):
-            raise SearchUnavailable("missing post text")
+            raise SocialDataError("missing post text")
         for link in (tweet.get('entities') or {}).get('urls') or []:
             if link.get('url') and link.get('expanded_url'):
                 text = text.replace(link['url'], link['expanded_url'])

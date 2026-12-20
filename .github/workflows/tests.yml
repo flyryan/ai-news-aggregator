@@ -198,9 +198,7 @@ jobs:
       # published with Reddit alone.
       - name: A source whose every fetch failed is failed and blocks publication
         run: python3 -m unittest tests.zero_source_gate_test -v
-      # A fixed 25-account chunk came to 523 characters; TwitterAPI.io caps
-      # queries at 512 and 400'd that chunk on every run until 2026-11-15.
-      - name: Twitter search query limits and recovery from page failures
+      - name: Twitter timeline collection, account ID cache and search fallback
         run: python3 -m unittest tests.twitter_query_length_test tests.twitter_recovery_test -v
       - name: Source routes, fallback exclusions and retry budgets
         run: python3 -m unittest tests.source_egress_test -v
