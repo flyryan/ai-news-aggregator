@@ -45,6 +45,17 @@ SKIP_DOMAINS = {
     'mastodon.social',
 }
 
+# Shopping links are excluded before deduplication and the paid relevance budget.
+# Match storefronts explicitly so aws.amazon.com and developer.amazon.com survive.
+SHOPPING_SHORTENERS = ('link.amazon', 'amzn.to', 'amzn.eu', 'amzn.asia', 'a.co', 'geni.us')
+AMAZON_STOREFRONTS = {
+    'amazon.com', 'amazon.ca', 'amazon.com.mx', 'amazon.com.br',
+    'amazon.co.uk', 'amazon.ie', 'amazon.de', 'amazon.fr', 'amazon.es',
+    'amazon.it', 'amazon.nl', 'amazon.com.be', 'amazon.pl', 'amazon.se',
+    'amazon.com.tr', 'amazon.in', 'amazon.co.jp', 'amazon.com.au',
+    'amazon.sg', 'amazon.ae', 'amazon.sa', 'amazon.eg', 'amazon.co.za',
+}
+
 # File extensions to skip
 SKIP_EXTENSIONS = {
     '.jpg', '.jpeg', '.png', '.gif', '.webp', '.svg',
@@ -131,6 +142,15 @@ class LinkFollower:
         """Check if URL should be skipped."""
         try:
             parsed = urlparse(url)
+
+            host = (parsed.hostname or '').lower().rstrip('.')
+            if any(host == name or host.endswith('.' + name) for name in SHOPPING_SHORTENERS):
+                return True
+            prefix, _, rest = host.partition('.')
+            if host in AMAZON_STOREFRONTS or (
+                prefix in {'www', 'smile', 'm'} and rest in AMAZON_STOREFRONTS
+            ):
+                return True
 
             # Check domain
             domain = parsed.netloc.lower()

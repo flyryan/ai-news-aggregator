@@ -204,6 +204,8 @@ jobs:
         run: python3 -m unittest tests.source_egress_test -v
       - name: News and research feed pagination and Eastern coverage boundaries
         run: python3 -m unittest tests.news_pagination_test -v
+      - name: Social link filtering and relevance call cap
+        run: python3 -m unittest tests.link_follower_test -v
       # 2026-08-24: a provider rate-limit brownout 429'd 40 of 57 LLM calls.
       # The openai-chat path had no transport retry at all, a concurrency cap
       # was standing in for a rate limit, and the publish gate never looked at
