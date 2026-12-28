@@ -1753,15 +1753,24 @@ class MainOrchestrator:
         gatherer = self.gatherers.get(name)
         degradation = gatherer.get_degradation() if hasattr(gatherer, 'get_degradation') else None
 
+        extras = {
+            field: value
+            for field, value in (
+                ('notes', list(getattr(gatherer, 'collection_notes', None) or [])),
+                ('expected_gap', getattr(gatherer, 'expected_gap', None)),
+            )
+            if value
+        }
+
         if degradation:
             logger.warning(f"    {name} gatherer degraded: {degradation}")
             if hasattr(gatherer, 'degraded_status'):
                 status = gatherer.degraded_status(len(items))
             else:
                 status = 'partial' if items else 'failed'
-            return {'status': status, 'count': len(items), 'error': degradation}
+            return {'status': status, 'count': len(items), 'error': degradation, **extras}
 
-        return {'status': 'success', 'count': len(items), 'error': None}
+        return {'status': 'success', 'count': len(items), 'error': None, **extras}
 
     def _attach_source_timing(self, collection_status: Dict[str, Dict[str, Any]]) -> None:
         """Fold each gatherer's per-source spans into the status dict.

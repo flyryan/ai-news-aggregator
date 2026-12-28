@@ -79,7 +79,7 @@
   "total_items_collected": 1409,
   "total_items_analyzed": 1406,
   "collection_status": {
-    "overall": "partial",
+    "overall": "success",
     "sources": [
       {
         "name": "news",
@@ -91,9 +91,13 @@
       {
         "name": "research",
         "display_name": "Research",
-        "status": "partial",
+        "status": "success",
         "count": 24,
-        "error": "arXiv returned 0 papers on a catchup day (2026-12-28); this weekday normally has papers"
+        "error": null,
+        "notes": [
+          "Couldn't reach 2 of 18 research feeds: nature.com (2 feeds)."
+        ],
+        "expected_gap": "arxiv_holiday"
       },
       {
         "name": "social",
@@ -148,9 +152,7 @@
         "error": null
       }
     ],
-    "warnings": [
-      "Research had partial collection: arXiv returned 0 papers on a catchup day (2026-12-28); this weekday normally has papers"
-    ]
+    "warnings": []
   },
   "degradations": [],
   "hero_image_url": "/data/2026-12-28/hero.webp?v=1798471870",

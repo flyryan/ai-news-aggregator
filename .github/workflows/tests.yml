@@ -120,6 +120,8 @@ jobs:
         run: python3 -m pip install --no-input "beautifulsoup4>=4.12" "nh3>=0.2"
       - name: Block structure, asterisk markers, and backend/frontend lockstep
         run: python3 -m unittest tests.content_rendering_test -v
+      - name: Research banner matches arXiv's submission windows and holidays
+        run: python3 -m unittest tests.arxiv_schedule_test -v
 
   hero-retry:
     name: Hero image retry-window guard
@@ -198,6 +200,10 @@ jobs:
       # published with Reddit alone.
       - name: A source whose every fetch failed is failed and blocks publication
         run: python3 -m unittest tests.zero_source_gate_test -v
+      # 2026-12-28: an arXiv holiday published as "Partial collection", while both
+      # Nature feeds had been returning 503 for days without a word.
+      - name: arXiv holidays are not partial, and unreachable feeds are listed
+        run: python3 -m unittest tests.research_status_test -v
       - name: Twitter timeline collection, account ID cache and search fallback
         run: python3 -m unittest tests.twitter_query_length_test tests.twitter_recovery_test -v
       - name: Source routes, fallback exclusions and retry budgets

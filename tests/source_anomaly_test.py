@@ -25,7 +25,9 @@ Stdlib-only, matching the repo's other tests:
 """
 
 import importlib.util
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -277,6 +279,42 @@ class RealHistoryRegressionTest(unittest.TestCase):
             per_month, 2.0,
             f"{per_month:.2f} alert days/month is too noisy to act on",
         )
+
+
+class ExpectedGapTests(unittest.TestCase):
+    """2026-12-28: an arXiv holiday fired a "Degraded source" alert."""
+
+    MONDAYS = ["2026-11-02", "2026-11-09", "2026-11-16", "2026-11-23", "2026-11-30"]
+
+    def _history(self, holiday_row, after=None):
+        rows = {d: {"name": "research", "count": c} for d, c in zip(self.MONDAYS, (700, 700, 700, 500, 500))}
+        rows["2026-12-28"] = {"name": "research", **holiday_row}
+        if after is not None:
+            rows["2027-01-11"] = {"name": "research", "count": after}
+        with tempfile.TemporaryDirectory() as web:
+            for day, row in rows.items():
+                d = Path(web) / "data" / day
+                d.mkdir(parents=True)
+                (d / "summary.json").write_text(json.dumps({"collection_status": {"sources": [row]}}))
+            return load_history(Path(web))
+
+    def test_expected_gap_is_not_an_anomaly(self):
+        readings = self._history({"count": 24, "expected_gap": "arxiv_holiday"})
+        self.assertEqual([], detect_for_date(readings, "2026-12-28"))
+        self.assertIn(24, [r.count for r in readings], "the day must still show in the history")
+
+    def test_same_count_without_the_marker_still_alerts(self):
+        self.assertEqual(1, len(detect_for_date(self._history({"count": 24}), "2026-12-28")))
+
+    def test_zero_items_still_alerts_even_on_a_holiday(self):
+        """arXiv explains missing papers, not a dead LessWrong and blogs too."""
+        readings = self._history({"count": 0, "expected_gap": "arxiv_holiday"})
+        self.assertEqual(1, len(detect_for_date(readings, "2026-12-28")))
+
+    def test_expected_gap_stays_out_of_later_baselines(self):
+        readings = self._history({"count": 24, "expected_gap": "arxiv_holiday"}, after=100)
+        found = detect_for_date(readings, "2027-01-11")
+        self.assertEqual([700.0], [a.baseline for a in found])
 
 
 if __name__ == "__main__":

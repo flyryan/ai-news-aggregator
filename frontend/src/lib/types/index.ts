@@ -62,6 +62,10 @@ export interface CollectionSource {
 	status: 'success' | 'partial' | 'failed';
 	count: number;
 	error: string | null;
+	/** Facts that do not make the source partial, e.g. feeds that were down. */
+	notes?: string[];
+	/** Set when the publisher scheduled the gap, e.g. 'arxiv_holiday'. */
+	expected_gap?: string;
 }
 
 export interface CollectionStatus {
@@ -111,6 +115,8 @@ export interface CategoryData {
 	total_items: number;
 	items: NewsItem[];
 	notice?: CategoryNotice;
+	/** Source feeds that could not be reached for this report. */
+	source_notes?: string[];
 }
 
 export interface DateEntry {

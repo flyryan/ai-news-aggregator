@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import time
+from collections import Counter
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from typing import List, Optional
@@ -25,6 +26,7 @@ from typing import List, Optional
 import feedparser
 import requests
 
+from generators.arxiv_schedule import HOLIDAY_GAP, calendar_covers, holiday_before
 from scripts.source_egress import get_with_retry, read_feed, routed_get
 
 from ..base import BaseGatherer, CollectedItem
@@ -276,7 +278,20 @@ class ResearchGatherer(BaseGatherer):
         # arXiv going quiet on a day it should have papers is the failure mode that
         # published green on 2026-08-17. Say so, so the orchestrator can mark the
         # source degraded instead of reporting success with an empty shelf.
-        if not unique_papers:
+        #
+        # The exception is a batch arXiv held for a holiday (2026-12-28 published
+        # as "partial" over one). Only when nothing went wrong fetching: a holiday
+        # does not excuse a harvest that gave up.
+        holiday = holiday_before(self.report_date)
+        if not unique_papers and holiday and not self._arxiv_problems:
+            logger.info(f"arXiv announced nothing for {self.report_date}: {holiday} is an arXiv holiday")
+            self.expected_gap = HOLIDAY_GAP
+        elif not unique_papers:
+            if not calendar_covers(self.report_date):
+                logger.warning(
+                    f"No arXiv holiday calendar for {self.report_date[:4]}; "
+                    "add it to generators/arxiv_schedule.py"
+                )
             self._arxiv_problems.append(
                 f"arXiv returned 0 papers on a {mode} day ({self.report_date}); "
                 "this weekday normally has papers"
@@ -516,8 +531,30 @@ class ResearchGatherer(BaseGatherer):
                         seen_urls.add(post.url)
                         all_posts.append(post)
 
+        self._note_unreachable_feeds()
+
         logger.info(f"Collected {len(all_posts)} posts from research blogs")
         return all_posts
+
+    def _note_unreachable_feeds(self) -> None:
+        """List the research feeds that failed while others answered.
+
+        One dead feed does not make research partial (Nature's returned 503 for days
+        in 2026-12), but it should not be invisible either. When *every* feed failed,
+        `step_failure_reasons` already reports a failure, so nothing is added here.
+        """
+        with self._source_steps_lock:
+            steps = list(self.source_steps.get('research_blogs', []))
+        failed = Counter(step['name'] for step in steps if step.get('status') == 'failed')
+        if not failed or failed.total() == len(steps):
+            return
+        names = ', '.join(
+            f"{name} ({count} feeds)" if count > 1 else name
+            for name, count in sorted(failed.items())
+        )
+        self.collection_notes.append(
+            f"Couldn't reach {failed.total()} of {len(steps)} research feeds: {names}."
+        )
 
     def _fetch_research_feed(self, feed, raise_errors: bool = False, *, step=None) -> List[CollectedItem]:
         """Fetch and parse a research blog RSS feed.

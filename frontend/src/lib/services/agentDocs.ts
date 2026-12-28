@@ -75,7 +75,7 @@ const SCOUT_DOCS: Record<string, AgentDoc> = {
 			'arXiv announcement feeds for cs.AI, cs.LG, cs.CL, cs.CV, cs.NE, cs.RO and stat.ML, plus the feeds in config/research_feeds.txt.',
 		output: 'Papers and posts with authors, abstract and category — typically the largest haul of the day.',
 		matters: 'The only route by which new research reaches the report.',
-		note: 'Only new and cross-listed submissions count; revisions of existing papers are skipped. A weekend report has no arXiv papers at all, and Monday collects a three-day catch-up. LessWrong needs a different route than the other blogs and is the most failure-prone source here.'
+		note: 'Only new and cross-listed submissions count; revisions of existing papers are skipped. Weekend reports have no arXiv papers at all; papers submitted over the weekend arrive in Tuesday\'s report, usually the largest. arXiv holidays leave one weekday report without papers. LessWrong needs a different route than the other blogs and is the most failure-prone source here.'
 	},
 	social_gatherer: {
 		summary:

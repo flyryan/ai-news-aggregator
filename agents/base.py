@@ -594,6 +594,12 @@ class BaseGatherer(ABC):
         # with 12 items against a Monday median of 334.
         self.degradation_reasons: List[str] = []
 
+        # Facts for the reader that do NOT make the source partial: an unreachable
+        # feed among healthy ones, or a gap the publisher scheduled (`expected_gap`,
+        # which also keeps the day out of the anomaly detector's alerts).
+        self.collection_notes: List[str] = []
+        self.expected_gap: Optional[str] = None
+
         # A window of <= 0 hours collects nothing, and would do so silently: every
         # source would report success with zero items. Refuse it rather than publish
         # an empty report.

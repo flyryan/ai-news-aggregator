@@ -448,7 +448,7 @@
 		<ErrorMessage title="Failed to load data" message={error} onRetry={retry} />
 	{:else if categoryParam && categoryData}
 		<!-- Category View -->
-		<!-- Notice Banner (e.g., weekend arXiv notice) -->
+		<!-- Notice Banner (e.g., which submissions today's arXiv papers cover) -->
 		{#if categoryData.notice}
 			<div
 				class="mb-6 p-4 rounded-lg border-l-4 {categoryData.notice.type === 'info'
@@ -475,6 +475,10 @@
 				</div>
 			</div>
 		{/if}
+
+		{#each categoryData.source_notes ?? [] as note}
+			<p class="mb-6 text-sm text-trend-gray-600 dark:text-trend-gray-300">{note}</p>
+		{/each}
 
 		{#if categoryData.items.length === 0}
 			<EmptyState

@@ -19,6 +19,14 @@ from pathlib import Path
 
 import nh3
 
+from generators.arxiv_schedule import (
+    HOLIDAY_GAP,
+    holiday_before,
+    next_weekday,
+    previous_weekday,
+    submission_window,
+)
+
 logger = logging.getLogger(__name__)
 
 # HTML sanitization allowlist for XSS prevention
@@ -70,40 +78,105 @@ def _safe_url(url):
     return ""
 
 
-def get_arxiv_notice(report_date: str) -> Optional[Dict[str, str]]:
-    """
-    Return notice for research page based on day of week.
+def _long_date(day) -> str:
+    return f"{day:%A}, {day:%B} {day.day}"
 
-    arXiv publishing schedule:
-    - Announcements happen Sun-Thu at ~8PM ET
-    - No announcements Friday or Saturday night
-    - Saturday/Sunday reports have 0 arXiv papers (correct behavior)
-    - Monday announcements cover all weekend submissions (Fri-Sun)
+
+def get_arxiv_notice(
+    report_date: str,
+    arxiv_count: int,
+    holiday_gap: bool = False,
+    previous_held: bool = False,
+) -> Optional[Dict[str, str]]:
+    """
+    Return the Research page banner explaining which arXiv papers this day carries.
+
+    The schedule itself is documented in `generators/arxiv_schedule.py`.
 
     Args:
         report_date: Date string in YYYY-MM-DD format
+        arxiv_count: arXiv papers in this report
+        holiday_gap: collection confirmed that arXiv announced nothing for a holiday
+        previous_held: the previous weekday's batch was held over into this one
 
     Returns:
-        Notice dict with type, title, message or None for regular weekdays
+        Notice dict with type, title, message or None when there is nothing to explain
     """
     try:
-        date_obj = datetime.strptime(report_date, '%Y-%m-%d')
-        day_of_week = date_obj.strftime('%A')
-
-        if day_of_week in ('Saturday', 'Sunday'):
-            return {
-                'type': 'info',
-                'title': 'Weekend Edition',
-                'message': 'arXiv papers are not collected on weekends. Any weekend papers will be included in Monday\'s report.'
-            }
-        elif day_of_week == 'Monday':
-            return {
-                'type': 'info',
-                'title': 'Monday Edition',
-                'message': "Today's arXiv papers cover submissions from the entire weekend (Friday through Sunday) due to arXiv's publishing schedule."
-            }
+        day = datetime.strptime(report_date, '%Y-%m-%d').date()
     except ValueError:
         logger.warning(f"Invalid date format for arxiv notice: {report_date}")
+        return None
+
+    def notice(title: str, message: str) -> Dict[str, str]:
+        return {'type': 'info', 'title': title, 'message': message}
+
+    def holiday_name(holiday) -> str:
+        return f"arXiv's {holiday:%B} {holiday.day} holiday"
+
+    following = next_weekday(day)
+
+    if day.weekday() >= 5:
+        # `following` is Monday, which carries Thursday-Friday submissions; the
+        # weekend's own are in the report after it.
+        after = next_weekday(following)
+        held = holiday_before(following.isoformat())
+        weekend_held = holiday_before(after.isoformat())
+        lead = "arXiv doesn't announce papers on Friday or Saturday nights, so weekend reports have none. "
+        if held:
+            return notice('Weekend Edition', lead + (
+                f"The next batch is held for {holiday_name(held)} and should arrive in "
+                f"{after:%A}'s report, along with papers submitted over the weekend."
+            ))
+        if weekend_held:
+            return notice('Weekend Edition', lead + (
+                f"The next batch arrives in {following:%A}'s report. Papers submitted over the weekend "
+                f"should arrive in {next_weekday(after):%A}'s report because of {holiday_name(weekend_held)}."
+            ))
+        return notice('Weekend Edition', lead + (
+            f"The next batch arrives in {following:%A}'s report, and papers submitted "
+            f"over the weekend arrive in {after:%A}'s."
+        ))
+
+    if holiday_gap:
+        holiday = holiday_before(report_date)
+        reason = f"its {holiday:%B} {holiday.day} holiday" if holiday else 'a holiday'
+        return notice('arXiv Holiday', (
+            f"arXiv announced no new papers for this report because of {reason}. "
+            f"The held papers should arrive in {following:%A}'s report."
+        ))
+
+    # An empty weekday that is not a holiday is a collection problem, and the
+    # collection status says so. Never describe "today's papers" above none.
+    if not arxiv_count:
+        return None
+
+    if previous_held:
+        start, end = submission_window(report_date, previous_held=True)
+        holiday = holiday_before(previous_weekday(day).isoformat())
+        reason = holiday_name(holiday) if holiday else 'a holiday'
+        return notice('Post-Holiday Edition', (
+            f"Today's arXiv papers were submitted between {_long_date(start)} and {_long_date(end)} "
+            f"at 2 PM ET. They include papers held over {reason}, so there may be more than usual."
+        ))
+
+    if day.weekday() == 0:
+        held = holiday_before(following.isoformat())
+        if held:
+            weekend = (f"Papers submitted over the weekend should arrive in {next_weekday(following):%A}'s "
+                       f"report because of {holiday_name(held)}.")
+        else:
+            weekend = (f"Papers submitted over the weekend arrive in {following:%A}'s report, "
+                       "usually the largest of the week.")
+        return notice('Monday Edition', (
+            "Today's arXiv papers were submitted between Thursday and Friday at 2 PM ET. " + weekend
+        ))
+
+    if day.weekday() == 1:
+        return notice('Tuesday Edition', (
+            "Today's arXiv papers were submitted between Friday and Monday at 2 PM ET. "
+            "That includes the whole weekend, so this is usually the largest batch of the week."
+        ))
 
     return None
 
@@ -269,11 +342,19 @@ class JSONGenerator:
                 'items': self._simplify_items(all_items)
             }
 
-            # Add notice for research category on weekends/Mondays
+            # Say which arXiv papers this day carries, and which feeds were down.
             if category == 'research':
-                notice = get_arxiv_notice(report_date)
+                status = (result.get('collection_status') or {}).get('research') or {}
+                notice = get_arxiv_notice(
+                    report_date,
+                    arxiv_count=self._arxiv_count(category_data['items']),
+                    holiday_gap=status.get('expected_gap') == HOLIDAY_GAP,
+                    previous_held=self._previous_batch_was_held(report_date),
+                )
                 if notice:
                     category_data['notice'] = notice
+                if status.get('notes'):
+                    category_data['source_notes'] = list(status['notes'])
 
             # Add notice for news category before collection started
             if category == 'news':
@@ -284,6 +365,25 @@ class JSONGenerator:
             output_path = os.path.join(date_dir, f'{category}.json')
             self._write_json(output_path, category_data)
             logger.info(f"Generated {category}.json ({self._file_size_kb(output_path)} KB, {len(all_items)} items)")
+
+    @staticmethod
+    def _arxiv_count(items: List[Dict[str, Any]]) -> int:
+        return sum(1 for item in items if item.get('source_type') == 'arxiv')
+
+    def _previous_batch_was_held(self, report_date: str) -> bool:
+        """Whether the previous weekday's report really had no papers for a holiday.
+
+        The calendar alone is not enough -- arXiv announced on Thanksgiving 2026 --
+        so this reads what was published. Unknown counts as not held.
+        """
+        try:
+            previous = previous_weekday(datetime.strptime(report_date, '%Y-%m-%d').date()).isoformat()
+            if not holiday_before(previous):
+                return False
+            with open(os.path.join(self.data_dir, previous, 'research.json'), 'r', encoding='utf-8') as f:
+                return self._arxiv_count(json.load(f).get('items') or []) == 0
+        except (OSError, ValueError, AttributeError):
+            return False
 
     def _copy_hero_image(self, date_dir: str, date: str) -> None:
         """Copy hero image - no-op since we now serve from single data dir."""
@@ -464,13 +564,18 @@ class JSONGenerator:
             count = source_status.get('count', 0)
             error = source_status.get('error')
 
-            sources.append({
+            row = {
                 'name': source,
                 'display_name': source.capitalize(),
                 'status': status_val,
                 'count': count,
                 'error': error
-            })
+            }
+            # Facts worth showing that do not make the day partial.
+            for field in ('notes', 'expected_gap'):
+                if source_status.get(field):
+                    row[field] = source_status[field]
+            sources.append(row)
 
             if status_val == 'failed':
                 has_failures = True

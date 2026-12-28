@@ -81,6 +81,9 @@ class SourceReading:
     date: str
     source: str
     count: int
+    # The publisher scheduled this gap (an arXiv holiday). Kept in the history, but
+    # neither alerted on nor allowed to drag down later baselines.
+    expected_low: bool = False
 
 
 @dataclass(frozen=True)
@@ -147,7 +150,10 @@ def load_history(web_dir: Path) -> list[SourceReading]:
                 count = entry.get("count")
                 if not name or not isinstance(count, int):
                     continue
-                readings.append(SourceReading(report_date, str(name), count))
+                # arXiv's holiday explains missing papers, not a research category
+                # that is empty altogether, so zero is never expected.
+                expected_low = bool(entry.get("expected_gap")) and count > 0
+                readings.append(SourceReading(report_date, str(name), count, expected_low))
 
     return readings
 
@@ -158,6 +164,8 @@ def _baselines(
     """Group readings by (source, report weekday), chronologically."""
     grouped: dict[tuple[str, int], list[tuple[str, int]]] = defaultdict(list)
     for reading in sorted(readings, key=lambda r: r.date):
+        if reading.expected_low:
+            continue
         try:
             weekday = report_weekday(reading.date)
         except (ValueError, IndexError):
