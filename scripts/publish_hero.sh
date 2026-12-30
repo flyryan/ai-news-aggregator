@@ -92,7 +92,7 @@ def refuse(reason):
     sys.exit(1)
 
 def read(name):
-    # Never through a symlink: the panel's user can create one here, and this
+    # Never through a symlink: aatfadmin can create one here, and this
     # user can read files that it cannot.
     try:
         with os.fdopen(os.open(f"{draft}/{name}", os.O_RDONLY | os.O_NOFOLLOW), "rb") as f:
