@@ -7,7 +7,7 @@
 	import { onMount, tick } from 'svelte';
 	import { page } from '$app/stores';
 	import { availableDates } from '$lib/stores/dateStore';
-	import { FILM_URL, MONTHS, promotionIsOn } from '$lib/services/yearInReview';
+	import { FILM_URL, MONTHS, PLAY_URL, promotionIsOn } from '$lib/services/yearInReview';
 
 	const ART = '/assets/year-in-review-2026';
 	const SHRUNK_KEY = 'year-in-review-2026-shrunk';
@@ -127,7 +127,7 @@
 						The year in AI as a <span>39-minute</span> animated film,
 						<strong>drawn live in your browser by code.</strong>
 					</p>
-					<a class="play" href={FILM_URL} target="_blank" rel="noopener">{@render playIcon()}Play the film</a>
+					<a class="play" href={PLAY_URL} target="_blank" rel="noopener">{@render playIcon()}Play the film</a>
 				</div>
 				<ul class="months" aria-label="Start the film at a month">
 					{#each MONTHS as month}
@@ -159,7 +159,7 @@
 					</p>
 					<p class="line short"><strong>Drawn live in your browser by code</strong></p>
 				</div>
-				<a bind:this={slimLink} class="play" href={FILM_URL} target="_blank" rel="noopener">{@render playIcon()}Play the film</a>
+				<a bind:this={slimLink} class="play" href={PLAY_URL} target="_blank" rel="noopener">{@render playIcon()}Play the film</a>
 				{@render pauseButton()}
 			</section>
 		{/if}

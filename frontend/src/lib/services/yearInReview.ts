@@ -7,6 +7,8 @@
  */
 
 export const FILM_URL = 'https://2026.aatf.ai/';
+/** Starts the film by itself. Only for the "Play the film" buttons; other links wait for a click. */
+export const PLAY_URL = `${FILM_URL}#play`;
 
 /** Appears together with this edition... */
 export const FIRST_EDITION = '2026-12-31';
