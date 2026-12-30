@@ -93,6 +93,12 @@ A rollback does not change the panel's database or the other units. If the earli
 
 Before the first update of this kind, the service ran straight from `/opt/aatf-admin`. Those files (`admin_service/`, `scripts/` and `venv/` directly in that folder) stay as the version to go back to, and can be deleted after the second successful update.
 
+## Hero drafts
+
+`aatf-hero-regen@<date>-NNN` makes a draft in `/var/lib/aatf-admin/heroes/<date>-NNN/`, and `aatf-publish-hero@<date>-NNN` publishes it as one signed commit. Both run as `ubuntu`. Drafts need the checkout's `venv` with the pipeline's requirements, and `OPENROUTER_API_KEY` in `hero.env`. The model is in `config/hero_image.yaml`.
+
+The panel and these units have to match, so after a change to either, run `setup_admin_service.sh` rather than only the update.
+
 ## Set a key
 
 Keys are in `/etc/aatf-admin/admin.env` (the panel) and `/etc/aatf-admin/hero.env` (hero images). From your own machine, with `AWS_HOST` set to the host's address:

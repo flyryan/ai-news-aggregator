@@ -35,9 +35,9 @@ fi
 # action, so it comes from group membership, not sudo.
 usermod -aG systemd-journal "$USER_NAME"
 
-# Previews are written from both sides: the service (aatfadmin) creates and
-# seeds them, the hero and promote units (ubuntu) write into and read from
-# them. Setgid + group-writable + UMask=0002 in both units keeps either side
+# Hero drafts and previews are written from both sides: the service
+# (aatfadmin) creates them, the hero, publish and promote units (ubuntu) write
+# into and read from them. Setgid + group-writable + UMask=0002 in both units keeps either side
 # able to read and delete the other's files. Granting ubuntu the aatfadmin
 # group gives it nothing it does not already have -- ubuntu is in sudo and
 # docker, which is effective root; the boundary this design protects is the
@@ -46,11 +46,12 @@ usermod -aG aatfadmin ubuntu
 
 install -d -o "$USER_NAME" -g "$USER_NAME" -m 0750 "$STATE_DIR"
 install -d -o "$USER_NAME" -g "$USER_NAME" -m 2770 "$STATE_DIR/previews"
+install -d -o "$USER_NAME" -g "$USER_NAME" -m 2770 "$STATE_DIR/heroes"
 install -d -o root -g root -m 0755 "$APP_DIR"
 
 # The privileged-action mutex. Created here so both the admin units and
 # deploy.sh can flock it; deploy.sh skips locking when it does not exist.
-# Group-writable: the hero and promote units flock it as ubuntu.
+# Group-writable: the hero, publish and promote units flock it as ubuntu.
 touch "$STATE_DIR/privileged.lock"
 chown "$USER_NAME":"$USER_NAME" "$STATE_DIR/privileged.lock"
 chmod 0664 "$STATE_DIR/privileged.lock"
@@ -116,10 +117,10 @@ fi
 if [ ! -f "$HERO_ENV_FILE" ]; then
     echo "Creating $HERO_ENV_FILE with empty placeholders -- fill these in."
     cat > "$HERO_ENV_FILE" <<'ENVEOF'
-# Environment for aatf-hero-regen@.service (runs scripts/regenerate_hero.py as
-# ubuntu). The script reads the repo's config/providers.yaml, which is
-# git-ignored: copy it onto the host and put the API key(s) it interpolates
-# here: sudo deploy/set_admin_key.py NAME hero
+# Environment for aatf-hero-regen@.service (runs scripts/hero_draft.py as
+# ubuntu). config/hero_image.yaml names the model and the key it needs. Set it
+# without showing it: sudo deploy/set_admin_key.py OPENROUTER_API_KEY hero
+OPENROUTER_API_KEY=
 ENVEOF
     chown root:ubuntu "$HERO_ENV_FILE"
     chmod 0640 "$HERO_ENV_FILE"
@@ -137,9 +138,12 @@ fi
 
 echo
 echo "Provisioned. Remaining host prerequisites the panel needs:"
-echo "  - hero regeneration: repo venv with pipeline deps + config/providers.yaml"
-echo "    (host is web-only today; hero-regen fails cleanly until these exist)"
-echo "  - promotion: ubuntu's git must have commit signing configured"
+echo "  - hero drafts: repo venv with pipeline deps"
+if ! grep -Eq "^OPENROUTER_API_KEY=.+" "$HERO_ENV_FILE"; then
+    echo "    and OPENROUTER_API_KEY, which is not set in $HERO_ENV_FILE:"
+    echo "    sudo $HERE/set_admin_key.py OPENROUTER_API_KEY hero"
+fi
+echo "  - publishing: ubuntu's git must have commit signing configured"
 
 for key in ADMIN_CF_TEAM_DOMAIN ADMIN_CF_AUD ADMIN_ALLOWED_EMAILS; do
     if ! grep -Eq "^$key=.+" "$ENV_FILE"; then
