@@ -34,6 +34,8 @@ __all__ = [
     "SourceReading",
     "Anomaly",
     "load_history",
+    "readings_of",
+    "usual_counts",
     "report_weekday",
     "detect",
     "detect_for_date",
@@ -70,6 +72,9 @@ DEFAULT_RATIO = 0.35
 # recur ~monthly and would train the operator to ignore the alert. Total
 # volume with this floor is 1.72 alerts/month against the 2.0 budget.
 DEFAULT_ZERO_FLOOR = 8
+
+# A new source is not judged before it has this many same-weekday samples.
+_MIN_SAMPLES = 4
 
 _WEEKDAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
@@ -135,25 +140,33 @@ def load_history(web_dir: Path) -> list[SourceReading]:
         except (OSError, json.JSONDecodeError):
             continue
 
-        status = payload.get("collection_status")
-        if not isinstance(status, dict):
-            continue
+        readings.extend(readings_of(report_date, payload))
 
-        # Treat top-level sources and individual social platforms alike: a
-        # single dead platform (Bluesky, say) is exactly the kind of partial
-        # failure the aggregate count hides.
-        for key in ("sources", "social_platforms"):
-            for entry in status.get(key) or []:
-                if not isinstance(entry, dict):
-                    continue
-                name = entry.get("name")
-                count = entry.get("count")
-                if not name or not isinstance(count, int):
-                    continue
-                # arXiv's holiday explains missing papers, not a research category
-                # that is empty altogether, so zero is never expected.
-                expected_low = bool(entry.get("expected_gap")) and count > 0
-                readings.append(SourceReading(report_date, str(name), count, expected_low))
+    return readings
+
+
+def readings_of(report_date: str, summary: dict) -> list[SourceReading]:
+    """The per-source item counts in one day's parsed summary.json."""
+    readings: list[SourceReading] = []
+    status = summary.get("collection_status")
+    if not isinstance(status, dict):
+        return readings
+
+    # Treat top-level sources and individual social platforms alike: a
+    # single dead platform (Bluesky, say) is exactly the kind of partial
+    # failure the aggregate count hides.
+    for key in ("sources", "social_platforms"):
+        for entry in status.get(key) or []:
+            if not isinstance(entry, dict):
+                continue
+            name = entry.get("name")
+            count = entry.get("count")
+            if not name or not isinstance(count, int):
+                continue
+            # arXiv's holiday explains missing papers, not a research category
+            # that is empty altogether, so zero is never expected.
+            expected_low = bool(entry.get("expected_gap")) and count > 0
+            readings.append(SourceReading(report_date, str(name), count, expected_low))
 
     return readings
 
@@ -172,6 +185,33 @@ def _baselines(
             continue  # not a YYYY-MM-DD directory
         grouped[(reading.source, weekday)].append((reading.date, reading.count))
     return grouped
+
+
+def _usual(earlier: Sequence[int]) -> float | None:
+    """Median of the earlier same-weekday counts, or None with too few of them."""
+    return statistics.median(earlier) if len(earlier) >= _MIN_SAMPLES else None
+
+
+def usual_counts(
+    readings: Iterable[SourceReading], *, window: int = DEFAULT_WINDOW
+) -> dict[tuple[str, str], float]:
+    """What each (source, date) is measured against: the baseline of `detect`.
+
+    Expected gaps have one too, although they are never part of one. A reading
+    with too little history is absent.
+    """
+    readings = list(readings)
+    grouped = _baselines(readings)
+    usual: dict[tuple[str, str], float] = {}
+    for reading in readings:
+        try:
+            series = grouped.get((reading.source, report_weekday(reading.date)), [])
+        except (ValueError, IndexError):
+            continue  # not a YYYY-MM-DD directory
+        baseline = _usual([count for date, count in series if date < reading.date][-window:])
+        if baseline is not None:
+            usual[reading.source, reading.date] = float(baseline)
+    return usual
 
 
 def detect(
@@ -203,10 +243,10 @@ def detect(
     for (source, weekday), series in grouped.items():
         for index, (date_str, count) in enumerate(series):
             prior = [c for _, c in series[max(0, index - window):index]]
-            if len(prior) < 4:
+            baseline = _usual(prior)
+            if baseline is None:
                 continue
 
-            baseline = statistics.median(prior)
             ratio_hit = baseline >= min_baseline and count < baseline * ratio_threshold
             zero_hit = count == 0 and baseline >= zero_floor
             if ratio_hit or zero_hit:

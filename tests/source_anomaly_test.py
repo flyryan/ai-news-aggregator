@@ -63,6 +63,7 @@ detect = _mod.detect
 detect_for_date = _mod.detect_for_date
 load_history = _mod.load_history
 report_weekday = _mod.report_weekday
+usual_counts = _mod.usual_counts
 
 # Anomalies the detector MUST still find in the real committed history. This is
 # a floor, not the full expected set -- see
@@ -279,6 +280,30 @@ class RealHistoryRegressionTest(unittest.TestCase):
             per_month, 2.0,
             f"{per_month:.2f} alert days/month is too noisy to act on",
         )
+
+
+class UsualCountsTest(unittest.TestCase):
+    """The admin panel shows this number beside each count."""
+
+    def test_it_is_the_baseline_that_detect_measures_against(self):
+        readings = load_history(WEB_DIR)
+        usual, anomalies = usual_counts(readings), detect(readings)
+        self.assertTrue(anomalies)
+        for a in anomalies:
+            self.assertEqual(a.baseline, usual[a.source, a.date], f"{a.date} {a.source}")
+
+    def test_too_little_history_has_no_usual_count(self):
+        readings = _steady("news", ["2026-05-04", "2026-05-11", "2026-05-18", "2026-05-25",
+                                    "2026-06-01"], 70)
+        self.assertEqual({("news", "2026-06-01"): 70.0}, usual_counts(readings))
+
+    def test_an_expected_gap_has_a_usual_count_and_is_never_part_of_one(self):
+        readings = _steady("research", ["2026-11-30", "2026-12-07", "2026-12-14", "2026-12-21"], 700)
+        readings.append(SourceReading("2026-12-28", "research", 24, expected_low=True))
+        readings.append(SourceReading("2027-01-04", "research", 650))
+        usual = usual_counts(readings)
+        self.assertEqual(700.0, usual["research", "2026-12-28"])
+        self.assertEqual(700.0, usual["research", "2027-01-04"])
 
 
 class ExpectedGapTests(unittest.TestCase):
