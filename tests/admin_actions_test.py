@@ -36,8 +36,8 @@ SUDOERS = REPO_ROOT / "deploy" / "aatf-admin.sudoers"
 UNITS_DIR = REPO_ROOT / "deploy" / "units"
 
 EXPECTED_ACTIONS = {"rebuild-web", "git-sync", "hero-regen", "publish-hero", "admin-redeploy",
-                    "promote"}
-HERO_ACTIONS = ("hero-regen", "publish-hero")
+                    "publish-rerun"}
+NAMED_ACTIONS = ("hero-regen", "publish-hero", "publish-rerun")  # these take an id
 
 
 def _sudoers_command_lines():
@@ -83,14 +83,14 @@ class SudoersTest(unittest.TestCase):
             "NOPASSWD: ALL is unrestricted root for the panel user",
         )
 
-    def test_hero_arguments_are_shaped_like_a_draft_id(self):
-        for action in HERO_ACTIONS:
+    def test_arguments_are_shaped_like_the_id_of_a_draft_or_rerun(self):
+        for action in NAMED_ACTIONS:
             with self.subTest(action):
                 [line] = [l for l in _sudoers_command_lines() if f" {action}" in l]
                 self.assertTrue(
                     line.endswith(f" {action} [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"
                                   "-[0-9][0-9][0-9]"),
-                    "the draft id must be constrained by a character-class glob so sudo "
+                    "the id must be constrained by a character-class glob so sudo "
                     "refuses injection before the wrapper runs",
                 )
 
@@ -125,10 +125,10 @@ class WrapperTest(unittest.TestCase):
     def test_wrapper_actually_refuses_bad_input(self):
         for args, expected in (
             (["bogus"], 2),
-            *(([action, bad], 3) for action in HERO_ACTIONS for bad in (
+            *(([action, bad], 3) for action in NAMED_ACTIONS for bad in (
                 "", "2026-01-01", "2026-01-01-1", "2026-01-01-001; rm -rf /",
                 "2026-01-01-001\n2026-01-01-002", "../../etc", "notadate")),
-            (["promote", "hero-2026-01-01"], 3),
+            (["promote", "report-2026-01-01"], 2),
         ):
             with self.subTest(args=args):
                 result = subprocess.run(
@@ -173,7 +173,7 @@ class UnitsTest(unittest.TestCase):
             "aatf-hero-regen@.service",
             "aatf-publish-hero@.service",
             "aatf-admin-redeploy.service",
-            "aatf-promote@.service",
+            "aatf-publish-rerun@.service",
         }
         self.assertEqual(expected, names)
 
@@ -182,7 +182,7 @@ class UnitsTest(unittest.TestCase):
         # deadlock against a lock that service is waiting on.
         for name in ("aatf-rebuild-web.service", "aatf-git-sync.service",
                      "aatf-hero-regen@.service", "aatf-publish-hero@.service",
-                     "aatf-promote@.service"):
+                     "aatf-publish-rerun@.service"):
             body = (UNITS_DIR / name).read_text()
             self.assertIn(
                 "flock", body,

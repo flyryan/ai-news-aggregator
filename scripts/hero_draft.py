@@ -6,6 +6,7 @@
 The folder holds what the panel wrote:
     request.json   job, date, number, mode ("edit" or "new"), instructions
     start.webp     the picture an edit starts from
+    summary.json   the report, when it is one that is not published
 and gets what this script made:
     hero.webp      the draft, only when there is one
     highlight.webp the draft with everything the edit left alone dimmed
@@ -148,8 +149,10 @@ def _make(draft: Path, web_dir: Path, request: dict, make_generator) -> dict:
                 existing_image_path=start, edit_instructions=instructions,
                 date=date, output_dir=output))
         else:
-            summary = json.loads(
-                (web_dir / "data" / date / "summary.json").read_text(encoding="utf-8"))
+            report = draft / "summary.json"
+            if not report.is_file():
+                report = web_dir / "data" / date / "summary.json"
+            summary = json.loads(report.read_text(encoding="utf-8"))
             topics = summary.get("top_topics") or []
             if not topics and not instructions:
                 raise NoDraft("This report has no topics to draw. Describe a scene instead.")

@@ -134,12 +134,14 @@ jobs:
           # dispatch: the 3:49 AM nominal run was still in_progress, running
           # long that morning, and this guard reported active=0). Query each
           # status separately and sum, so both queued AND in_progress count.
+          # The admin panel's re-runs do not count: they publish nothing, and a
+          # recovery run neither cancels nor waits for them.
           active_queued="$(gh run list --workflow "$PIPELINE_WORKFLOW" \
-            --status queued --limit 5 --json databaseId \
-            --jq 'length' 2>/dev/null || echo 0)"
+            --status queued --limit 5 --json displayTitle \
+            --jq '[.[] | select((.displayTitle | startswith("Daily Pipeline · ") and contains(" · panel ")) | not)] | length' 2>/dev/null || echo 0)"
           active_running="$(gh run list --workflow "$PIPELINE_WORKFLOW" \
-            --status in_progress --limit 5 --json databaseId \
-            --jq 'length' 2>/dev/null || echo 0)"
+            --status in_progress --limit 5 --json displayTitle \
+            --jq '[.[] | select((.displayTitle | startswith("Daily Pipeline · ") and contains(" · panel ")) | not)] | length' 2>/dev/null || echo 0)"
           active="$(( ${active_queued:-0} + ${active_running:-0} ))"
           if [[ "${active:-0}" -gt 0 ]]; then
             echo "should_dispatch=false" >> "$GITHUB_OUTPUT"
@@ -197,7 +199,8 @@ jobs:
           echo "Dispatching recovery run of $PIPELINE_WORKFLOW for $report_date"
           gh workflow run "$PIPELINE_WORKFLOW" \
             -f target_date="$report_date" \
-            -f commit_outputs=true
+            -f commit_outputs=true \
+            -f requested_by=watchdog
           echo "Recovery run dispatched."
 
       - name: Summary

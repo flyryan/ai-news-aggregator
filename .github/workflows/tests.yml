@@ -69,6 +69,11 @@ jobs:
         run: python3 -m unittest tests.hero_settings_test -v
       - name: A hero draft is the surgical edit, and never an unchanged image
         run: python3 -m unittest tests.hero_draft_test -v
+      - name: A re-run from the panel cancels nothing and publishes nothing
+        run: python3 -m unittest tests.rerun_workflow_test -v
+      # Real git repositories, a throwaway signing key and the real generators.
+      - name: Publishing a re-run keeps every other day, and refuses any other report
+        run: python3 -m unittest tests.publish_rerun_test -v
 
   guard:
     name: Signature lockstep guard
@@ -93,8 +98,6 @@ jobs:
         run: python3 -m unittest tests.admin_actions_test -v
       - name: Preview cannot silently render live data (data-base resolver)
         run: python3 -m unittest tests.preview_base_test -v
-      - name: Preview job ids, unit paths, and allowlists stay in lockstep
-        run: python3 -m unittest tests.preview_wiring_test -v
       # Real git repositories and a throwaway signing key, no network.
       - name: Publishing a hero changes only the picture that was reviewed
         run: python3 -m unittest tests.publish_hero_test -v
@@ -181,6 +184,11 @@ jobs:
         run: python3 -m unittest tests.admin_api_test -v
       - name: Hero drafts are reviewed before they are published
         run: python3 -m unittest tests.hero_api_test -v
+      - name: Re-runs wait their turn and go live only after a review
+        run: python3 -m unittest tests.rerun_api_test -v
+      # 2026-12-30: four runs for two dates were all listed with one date and cost.
+      - name: A run belongs to the report date it was for
+        run: python3 -m unittest tests.admin_runs_test -v
       # The first 2026-12-29 and 12-30 reports had no Twitter, and the pipeline's
       # own status reads "success" on most days when a source brought nothing.
       - name: The panel says which source failed, was low, or had an expected gap

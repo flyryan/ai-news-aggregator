@@ -3,21 +3,21 @@
 `attention` reads files and stored balances. `run_state` asks GitHub, so it has
 a request of its own and a slow GitHub does not hold up the page.
 
-An entry of either has a title, one sentence, a level ("bad" or "warn") and
-links that lead somewhere useful.
+An entry of either has a title, one sentence, a level ("bad" or "warn"), links
+that lead somewhere useful, and in `rerun` the date that a re-run could repair.
 """
 
 from __future__ import annotations
 
-import statistics
 from datetime import date as Date, datetime, timedelta
 from typing import Any
 
 from .balances import RUN_HOUR
 from .github import GitHubClient, GitHubError
 from .reports import EASTERN, PROBLEMS, SOURCE_NAMES, Reports, count_text
+from .runs import Runs, asked_for, did_real_work, moment
 
-__all__ = ["attention", "run_state", "unchecked", "did_real_work", "run_seconds"]
+__all__ = ["attention", "run_state", "unchecked"]
 
 # Most serious first.
 _NO_REPORT, _FAILED, _EMPTY, _LOW, _RUNNING_OUT, _CUT_SHORT, _UNKNOWN = range(7)
@@ -27,16 +27,17 @@ def _short(date: Date) -> str:
     return f"{date:%b} {date.day}"
 
 
-def _clock(moment: datetime) -> str:
-    return f"{moment:%I:%M %p}".lstrip("0")
+def _clock(at: datetime) -> str:
+    return f"{at:%I:%M %p}".lstrip("0")
 
 
 def _link(label: str, href: str, external: bool = False) -> dict[str, Any]:
     return {"label": label, "href": href, "external": external}
 
 
-def _entry(title: str, text: str, level: str, *links: dict[str, Any]) -> dict[str, Any]:
-    return {"title": title, "text": text, "level": level, "links": list(links)}
+def _entry(title: str, text: str, level: str, *links: dict[str, Any],
+           rerun: str | None = None) -> dict[str, Any]:
+    return {"title": title, "text": text, "level": level, "links": list(links), "rerun": rerun}
 
 
 # --- reports and balances ---------------------------------------------------
@@ -77,7 +78,8 @@ def _source_entry(
         what = "was cut short" if status == "cut_short" else "could not be checked"
         title = f"{name} {what} {'on ' if day[0].isupper() else ''}{day}"
     level = "bad" if status in ("failed", "low") else "warn"
-    return _entry(title, said, level, *(billing or [look]))
+    return _entry(title, said, level, *(billing or [look]),
+                  rerun=date if level == "bad" else None)
 
 
 def _balance_entry(row: dict[str, Any]) -> tuple[int, dict[str, Any]] | None:
@@ -115,14 +117,15 @@ def attention(
             before = Date.fromisoformat(days[0]["date"]) - timedelta(days=1)
             found.append((_NO_REPORT, _entry(
                 f"There is no report for {_day_name(before, today)}",
-                "Readers cannot open that date.", "bad", _link("Open Days", "/admin/days"))))
+                "Readers cannot open that date.", "bad", _link("Open Days", "/admin/days"),
+                rerun=before.isoformat())))
             break
         name = _day_name(date, today)
         if day["invalid"]:
             whose = f"{name[0].upper()}{name[1:]}'s" if name[0].islower() else f"The {name}"
             found.append((_NO_REPORT, _entry(
                 f"{whose} report failed its check", " ".join(day["invalid"]), "bad",
-                _link("See the page", day["page_url"], external=True))))
+                _link("See the page", day["page_url"], external=True), rerun=day["date"])))
         rank = {"failed": _FAILED, "low": _LOW, "cut_short": _CUT_SHORT, "unknown": _UNKNOWN}
         found += [
             (rank[source["status"]], _source_entry(source, day["date"], name, social))
@@ -145,23 +148,6 @@ def unchecked(balances: list[dict[str, Any]]) -> list[str]:
 # --- the daily run ------------------------------------------------------------
 
 
-def _moment(value: Any) -> datetime | None:
-    try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-
-
-def run_seconds(run: dict[str, Any]) -> int:
-    started, ended = _moment(run.get("created_at")), _moment(run.get("updated_at"))
-    return int((ended - started).total_seconds()) if started and ended else 0
-
-
-def did_real_work(run: dict[str, Any]) -> bool:
-    """The schedule has two entries a day, and one ends within seconds by design."""
-    return run_seconds(run) >= 120
-
-
 def _steps(github: GitHubClient, run: dict[str, Any]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
     try:
         return [(job, step) for job in github.run_jobs(run["id"]) for step in job["steps"]]
@@ -170,7 +156,7 @@ def _steps(github: GitHubClient, run: dict[str, Any]) -> list[tuple[dict[str, An
 
 
 def _failure(github: GitHubClient, run: dict[str, Any], today: Date) -> tuple[str, dict[str, Any]]:
-    started = _moment(run["created_at"])
+    started = moment(run["created_at"])
     when = ""
     if started:
         started = started.astimezone(EASTERN)
@@ -196,27 +182,33 @@ def run_state(github: GitHubClient, reports: Reports, now: datetime) -> dict[str
     published = bool(latest) and latest[0]["date"] >= today.isoformat()
     missing = not published and now.hour >= RUN_HOUR
     answer: dict[str, Any] = {"state": "idle", "step": None, "started_at": None, "html_url": None,
-                              "typical_seconds": None, "attention": [], "error": None}
+                              "report_date": None, "typical_seconds": None, "attention": [], "error": None}
 
-    def no_report(text: str, *links: dict[str, Any]) -> dict[str, Any]:
-        return _entry("There is no report for today", text, "bad", *links)
+    def no_report(text: str, *links: dict[str, Any], rerun: bool = True) -> dict[str, Any]:
+        return _entry("There is no report for today", text, "bad", *links,
+                      rerun=today.isoformat() if rerun else None)
 
     try:
-        runs = github.list_runs(limit=30)
+        # The panel's own runs publish nothing and are on the screen as re-runs.
+        runs = [run for run in github.list_runs(limit=30)
+                if not str(asked_for(run)[1]).startswith("panel ")]
     except GitHubError as exc:
         text = "GitHub could not be read, so it is not known whether a run is working on it."
         return {**answer, "state": "unknown", "error": str(exc),
-                "attention": [no_report(text)] if missing else []}
+                "attention": [no_report(text, rerun=False)] if missing else []}
 
-    active = next((run for run in runs if run["status"] != "completed"), None)
+    going = [run for run in runs if run["status"] != "completed"]
+    active = next((run for run in going if asked_for(run)[0] in (None, today.isoformat())),
+                  going[0] if going else None)
     if active:
-        usual = [run_seconds(run) for run in runs
-                 if run["conclusion"] == "success" and did_real_work(run)]
+        date = asked_for(active)[0]
         step = next((step["name"] for _, step in _steps(github, active)
                      if step["status"] == "in_progress"), None)
         return {**answer, "state": "running" if active["status"] == "in_progress" else "queued",
                 "step": step, "started_at": active["created_at"], "html_url": active["html_url"],
-                "typical_seconds": int(statistics.median(usual)) if usual else None}
+                "report_date": date, "typical_seconds": Runs.typical(runs),
+                "attention": [no_report(f"The run that is going on is for {_short(Date.fromisoformat(date))}.")]
+                if missing and date not in (None, today.isoformat()) else []}
 
     newest = next((run for run in runs
                    if run["conclusion"] != "success" or did_real_work(run)), None)
@@ -225,9 +217,11 @@ def run_state(github: GitHubClient, reports: Reports, now: datetime) -> dict[str
         if missing:
             entry = no_report(text, link)
         else:
-            # Only the schedule makes the report of the day it runs on.
-            if newest["event"] != "schedule":
+            date = asked_for(newest)[0]
+            if date is None:
                 text += " GitHub does not say for which report."
+            elif date != today.isoformat():
+                text += f" It was for {_short(Date.fromisoformat(date))}."
             entry = _entry("The newest run failed", text, "bad", link)
         return {**answer, "state": "failed", "started_at": newest["created_at"],
                 "html_url": newest["html_url"], "attention": [entry]}

@@ -37,7 +37,7 @@ from zoneinfo import ZoneInfo
 
 from .checkout import load
 
-__all__ = ["EASTERN", "Reports", "SOURCES", "SOURCE_NAMES", "count_text", "weekday"]
+__all__ = ["EASTERN", "Reports", "SOURCES", "SOURCE_NAMES", "count_text", "plain_failures", "weekday"]
 
 logger = logging.getLogger("admin_service.reports")
 
@@ -137,7 +137,7 @@ def _reasons(source: str, row: dict[str, Any]) -> list[str]:
     return said
 
 
-def _invalid(failures: list[str]) -> list[str]:
+def plain_failures(failures: list[str]) -> list[str]:
     """What scripts/validate_report.py holds against a report, in plain words."""
     said = []
     for failure in failures:
@@ -166,6 +166,7 @@ class Reports:
         self._files: dict[Path, tuple[tuple[int, int], Any]] = {}
         self._judged: tuple[Any, dict[str, dict[str, Any]]] = (None, {})
         self._marks: tuple[str, dict[str, dict[str, bool]]] = ("", {})
+        self._past: dict[tuple[str, str], list[str]] = {}
 
     def _read(self, path: Path, digest: Callable[[dict[str, Any]], Any]) -> Any:
         """What `digest` keeps of a JSON file, or None if it cannot be read."""
@@ -222,7 +223,7 @@ class Reports:
             "published_at": published_at,
             "items": _count(summary.get("total_items_analyzed")),
             "hero_url": summary.get("hero_image_url"),
-            "invalid": _invalid(check["failures"]),
+            "invalid": plain_failures(check["failures"]),
             "rows": rows,
             "readings": detector.readings_of(date, summary),
         }
@@ -235,29 +236,63 @@ class Reports:
         return sorted(name for name in names if re.fullmatch(r"\d{4}-\d{2}-\d{2}", name)
                       and (self._data / name / "summary.json").is_file())
 
+    def _digests(self) -> dict[str, dict[str, Any]]:
+        return {
+            date: self._read(self._data / date / "summary.json",
+                             lambda summary, date=date: self._digest(date, summary))
+            for date in self._dates()
+        }
+
+    def judge(self, date: str, folder: Path) -> dict[str, Any]:
+        """Another report for this date, by the measure of the published ones.
+
+        `folder` holds its files. Its rows go in place of the published ones.
+        """
+        with self._lock:
+            digest = self._read(folder / "summary.json", lambda s: self._digest(date, s))
+            digests = dict(sorted({**self._digests(), date: digest}.items()))
+            return self._judge(digests, only=date, folders={date: folder})[date]
+
+    def missing_at(self, date: str, commit: str) -> list[str] | None:
+        """Which sources failed or were low in the report of one commit. None: unknown."""
+        if (date, commit) not in self._past:
+            try:
+                summary = json.loads(self._git(
+                    "cat-file", "blob", f"{commit}:web/data/{date}/summary.json"))
+                with self._lock:
+                    digests = dict(sorted(
+                        {**self._digests(), date: self._digest(date, summary)}.items()))
+                    day = self._judge(digests, only=date)[date]
+                self._past[date, commit] = [
+                    SOURCE_NAMES[name] for name, source in day["sources"].items()
+                    if source["status"] in ("failed", "low")]
+            except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+                return None
+        return self._past[date, commit]
+
     def _all(self) -> dict[str, dict[str, Any]]:
         """Every published day, judged, oldest first."""
         with self._lock:
-            digests = {
-                date: self._read(self._data / date / "summary.json",
-                                 lambda summary, date=date: self._digest(date, summary))
-                for date in self._dates()
-            }
+            digests = self._digests()
             version = tuple((date, id(digest)) for date, digest in digests.items())
             if self._judged[0] != version:
                 self._judged = (version, self._judge(digests))
             return self._judged[1]
 
-    def _judge(self, digests: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    def _judge(
+        self, digests: dict[str, Any], only: str | None = None,
+        folders: dict[str, Path] | None = None,
+    ) -> dict[str, dict[str, Any]]:
         detector = load(self._repo, "agents/source_anomaly.py")
         readings = [r for digest in digests.values() if digest for r in digest["readings"]]
         usual = detector.usual_counts(readings)
         low = {(a.source, a.date) for a in detector.detect(readings)}
         return {
-            date: self._day(date, digest, usual, low) for date, digest in digests.items()
+            date: self._day(date, digest, usual, low, (folders or {}).get(date, self._data / date))
+            for date, digest in digests.items() if only in (None, date)
         }
 
-    def _expected_gap(self, date: str, source: str, row: dict[str, Any]) -> bool:
+    def _expected_gap(self, folder: Path, date: str, source: str, row: dict[str, Any]) -> bool:
         """An arXiv holiday. Reports before 2026-12-28 did not say so themselves."""
         if source != "research" or not row["count"]:
             return False  # a holiday explains missing papers, not an empty category
@@ -267,11 +302,11 @@ class Reports:
         if not row["only_no_papers"] or schedule.holiday_before(date) is None:
             return False
         # The calendar says that a gap was due, not that it came.
-        items = self._items(date, "research")
+        items = self._items(folder, "research")
         return bool(items) and not any(i.get("source_type") == "arxiv" for i in items)
 
     def _source(
-        self, date: str, name: str, label: str, row: dict[str, Any] | None,
+        self, folder: Path, date: str, name: str, label: str, row: dict[str, Any] | None,
         usual: float | None, low: bool,
     ) -> dict[str, Any]:
         row = row or {"status": None, "count": None, "error": False, "reasons": [],
@@ -283,7 +318,7 @@ class Reports:
         elif count is None or row["status"] not in ("success", "partial"):
             status = "unknown"
             reasons = reasons or ["The report does not say how this source went."]
-        elif self._expected_gap(date, name, row):
+        elif self._expected_gap(folder, date, name, row):
             status, reasons = "expected", []
             notes.append("arXiv published nothing because of its holiday. This is expected.")
         elif low:
@@ -307,14 +342,14 @@ class Reports:
 
     def _day(
         self, date: str, digest: dict[str, Any] | None,
-        usual: dict[tuple[str, str], float], low: set[tuple[str, str]],
+        usual: dict[tuple[str, str], float], low: set[tuple[str, str]], folder: Path,
     ) -> dict[str, Any]:
         known = digest or {"published_at": None, "items": None, "hero_url": None, "rows": {},
                            "invalid": ["Its summary could not be read."]}
         categories, sources = [], {}
         for category, (title, parts) in CATEGORIES.items():
             made_of = [
-                self._source(date, name, label, known["rows"].get(name),
+                self._source(folder, date, name, label, known["rows"].get(name),
                              usual.get((name, date)), (name, date) in low)
                 for name, label in parts
             ]
@@ -339,7 +374,7 @@ class Reports:
             "problems": self._problems(known["invalid"], sources),
             "invalid": known["invalid"],
             "published_at": known["published_at"], "items": known["items"],
-            "hero_url": known["hero_url"] if (self._data / date / "hero.webp").is_file() else None,
+            "hero_url": known["hero_url"] if (folder / "hero.webp").is_file() else None,
             "page_url": f"{self._site}/?date={date}",
             "categories": categories, "sources": sources,
         }
@@ -366,13 +401,20 @@ class Reports:
         """The newest published days, newest first."""
         return list(reversed(list(self._all().values())[-count:]))
 
+    def judged(self, date: str) -> dict[str, Any] | None:
+        """One published day as `judge` returns it."""
+        return self._all().get(date)
+
     def _cost(self, date: str) -> float | None:
+        return self.cost_of(self._data / date)
+
+    def cost_of(self, folder: Path) -> float | None:
         def cost(index: dict[str, Any]) -> float | None:
             value = (index.get("run") or {}).get("total_cost_usd")
             return float(value) if isinstance(value, (int, float)) else None
 
         with self._lock:
-            return self._read(self._data / date / "replay-index.json", cost)
+            return self._read(folder / "replay-index.json", cost)
 
     def day(self, date: str) -> dict[str, Any] | None:
         """One published day in full."""
@@ -488,9 +530,10 @@ class Reports:
             ],
         }
 
-    def _items(self, date: str, category: str) -> list[dict[str, Any]]:
+    @staticmethod
+    def _items(folder: Path, category: str) -> list[dict[str, Any]]:
         try:
-            items = _json(self._data / date / f"{category}.json").get("items")
+            items = _json(folder / f"{category}.json").get("items")
         except (OSError, ValueError):
             return []
         return [item for item in items or [] if isinstance(item, dict)]
@@ -504,7 +547,7 @@ class Reports:
         name = SOURCE_NAMES[source]
         if day is None:
             return {"source": source, "label": name, "date": date, "published": False}
-        items = self._items(date, "social" if source in PLATFORMS else source)
+        items = self._items(self._data / date, "social" if source in PLATFORMS else source)
         if source in PLATFORMS:
             items = [i for i in items if str(i.get("source_type")).lower() == source]
         # Every post of a platform has the platform as its source.

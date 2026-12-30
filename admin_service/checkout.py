@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from types import ModuleType
 
-__all__ = ["load"]
+__all__ = ["find", "load"]
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -24,15 +24,20 @@ _NEEDS = {
 }
 
 
+def find(repo_dir: Path, relative: str) -> Path:
+    candidates = [root / relative for root in (_REPO_ROOT, Path(repo_dir).resolve())]
+    path = next((c for c in candidates if c.is_file()), None)
+    if path is None:
+        raise FileNotFoundError(f"{relative} is in none of: {[str(c) for c in candidates]}")
+    return path
+
+
 def load(repo_dir: Path, relative: str) -> ModuleType:
     """A stdlib-only module of the repository, by its path in it."""
     name = Path(relative).stem
     if name in sys.modules:
         return sys.modules[name]
-    candidates = [root / relative for root in (_REPO_ROOT, Path(repo_dir).resolve())]
-    path = next((c for c in candidates if c.is_file()), None)
-    if path is None:
-        raise FileNotFoundError(f"{relative} is in none of: {[str(c) for c in candidates]}")
+    path = find(repo_dir, relative)
     for needed in _NEEDS.get(relative, ()):
         load(repo_dir, needed)
 

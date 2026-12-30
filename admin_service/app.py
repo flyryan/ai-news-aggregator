@@ -37,11 +37,13 @@ from .balances import Balances
 from .config import AdminSettings
 from .dashboard import cost_series, latest_report
 from .github import GitHubClient, GitHubError
-from .heroes import HeroDrafts, HeroError
-from .preview import PreviewError, PreviewManager
+from .heroes import HeroDrafts
+from .host_jobs import Refused
 from .reports import EASTERN, SOURCES, Reports
+from .reruns import Reruns
+from .runs import Runs
 from .store import AdminStore
-from .today import attention, did_real_work, run_seconds, run_state, unchecked
+from .today import attention, run_state, unchecked
 
 logger = logging.getLogger("admin_service")
 
@@ -50,10 +52,15 @@ class DraftRequest(BaseModel):
     mode: str = "edit"  # "edit" the starting image, or make a "new" one
     instructions: str = ""
     start_from: str = "live"  # "live", "draft:<number>" or "version:<commit>"
+    review: str | None = None  # the re-run whose report the draft is for
 
 
 class KeepRequest(BaseModel):
     live_sha256: str
+
+
+class UseRequest(BaseModel):
+    draft_sha256: str
 
 
 class PublishRequest(BaseModel):
@@ -61,6 +68,17 @@ class PublishRequest(BaseModel):
 
     draft_sha256: str
     live_sha256: str | None = None  # null when the date had no hero
+
+
+class KeepReportRequest(BaseModel):
+    live_id: str
+
+
+class PublishReportRequest(BaseModel):
+    """The two reports that were on the screen when Publish was pressed."""
+
+    report_id: str
+    live_id: str
 
 
 def _log_to_journal() -> None:
@@ -78,37 +96,43 @@ def create_app(
     settings: AdminSettings | None = None,
     verifier: AccessVerifier | None = None,
     store: AdminStore | None = None,
+    github: GitHubClient | None = None,
 ) -> FastAPI:
     settings = settings or AdminSettings.from_env()
     verifier = verifier or AccessVerifier(settings)
     store = store or AdminStore(settings.state_db)
 
     runner = ActionRunner(store)
-    previews = PreviewManager(settings, store)
     heroes = HeroDrafts(settings, store, runner)
-    github = GitHubClient(settings.github_repo, settings.github_token)
+    github = github or GitHubClient(settings.github_repo, settings.github_token)
     reports = Reports(settings.repo_dir, settings.public_site_url)
     balances = Balances(store, settings.repo_dir)
+    runs = Runs(github, store, settings.repo_dir)
+    reruns = Reruns(settings, store, runner, github, runs, reports, balances)
+    heroes.reviews = reruns
 
-    def _reap_previews() -> None:
+    def _reap() -> None:
         # The previous admin service left 2.4 GB of orphaned worktrees behind;
         # retention is load-bearing, not tidiness. Never let it hurt the app.
         try:
-            removed = previews.reap() + heroes.reap()
+            removed = reruns.reap() + heroes.reap()
             if removed:
-                logger.info("reaped %d expired preview(s) and draft(s)", removed)
+                logger.info("deleted %d old draft(s) and report(s)", removed)
         except Exception:  # noqa: BLE001 - retention must never take the panel down
-            logger.exception("preview reaping failed")
+            logger.exception("old drafts and reports could not be deleted")
+
+    queue_changed = asyncio.Event()
+    wake = lambda: None  # noqa: E731 - set while the service runs
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         _log_to_journal()
-        _reap_previews()
+        _reap()
 
         async def daily() -> None:
             while True:
                 await asyncio.sleep(24 * 3600)
-                _reap_previews()
+                _reap()
 
         async def hourly() -> None:
             while True:
@@ -118,10 +142,27 @@ def create_app(
                     logger.exception("the balances could not be sampled")
                 await asyncio.sleep(3600)
 
-        tasks = [asyncio.create_task(daily()), asyncio.create_task(hourly())]
+        async def follow_reruns() -> None:
+            while True:
+                queue_changed.clear()
+                try:
+                    await asyncio.to_thread(reruns.advance)
+                    await asyncio.to_thread(runs.learn)
+                except Exception:  # noqa: BLE001 - the next round tries again
+                    logger.exception("the queue of re-runs could not be followed")
+                try:
+                    await asyncio.wait_for(queue_changed.wait(), 30)
+                except asyncio.TimeoutError:
+                    pass
+
+        nonlocal wake
+        loop = asyncio.get_running_loop()
+        wake = lambda: loop.call_soon_threadsafe(queue_changed.set)  # noqa: E731
+        tasks = [asyncio.create_task(work()) for work in (daily, hourly, follow_reruns)]
         try:
             yield
         finally:
+            wake = lambda: None  # noqa: E731
             for task in tasks:
                 task.cancel()
 
@@ -136,8 +177,9 @@ def create_app(
     app.state.verifier = verifier
     app.state.store = store
     app.state.runner = runner
-    app.state.previews = previews
     app.state.heroes = heroes
+    app.state.reruns = reruns
+    app.state.runs = runs
     app.state.github = github
 
     @app.middleware("http")
@@ -304,40 +346,14 @@ def create_app(
         limit: int = 30, principal: Principal = Depends(require_principal)
     ) -> dict:
         try:
-            runs = github.list_runs(limit=max(1, min(limit, 100)))
+            found = runs.newest(max(1, min(limit, 100)))
         except GitHubError as exc:
             # A GitHub outage or missing token must degrade this panel, not the page.
             return {"runs": [], "error": str(exc)}
 
-        # Join each run to what it published. The nominal run fires at 3 AM ET
-        # and produces that ET day's report, so the run's ET calendar date IS
-        # the report date (backfill dispatches with an explicit target_date are
-        # the rare exception, and for those `published` simply reflects the
-        # nominal date).
-        web_dir = settings.repo_dir / "web"
-        costs = {row["date"]: row["cost_usd"] for row in cost_series(web_dir, days=120)}
-
-        for run in runs:
-            report_date = None
-            if run.get("created_at"):
-                try:
-                    started = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
-                    report_date = started.astimezone(EASTERN).strftime("%Y-%m-%d")
-                except ValueError:
-                    pass
-            run["duration_seconds"] = run_seconds(run)
-            run["report_date"] = report_date
-            run["published"] = bool(
-                report_date and (web_dir / "data" / report_date / "summary.json").is_file()
-            )
-            run["cost_usd"] = costs.get(report_date)
-            # 13 of 50 "successful" runs are 15-second schedule-gate no-ops.
-            # Counting them halves the apparent success rate and wrecks duration
-            # averages, so mark them rather than filtering silently -- a hidden
-            # filter is its own kind of distortion.
-            run["did_real_work"] = did_real_work(run)
-
-        return {"runs": runs}
+        # Half of the "successful" runs are 15-second schedule-gate no-ops, so
+        # each carries did_real_work: hiding them would be a distortion too.
+        return {"runs": found}
 
     @app.get("/api/dashboard/runs/{run_id}/jobs")
     def dashboard_run_jobs(
@@ -356,10 +372,9 @@ def create_app(
         metadata is public on this repo, but the logs endpoint 403s
         unauthenticated -- which is what makes the PAT mandatory."""
         try:
-            text = github.job_logs(run_id)
+            tail = github.job_logs(run_id, max(50, min(lines, 2000)))
         except GitHubError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
-        tail = text.splitlines()[-max(50, min(lines, 2000)):]
         return {"run_id": run_id, "lines": tail}
 
     # --- privileged actions -------------------------------------------------
@@ -415,62 +430,25 @@ def create_app(
     ) -> dict:
         return {"unit": unit, "lines": runner.logs(unit, lines)}
 
-    @app.post("/api/pipeline/dispatch")
-    def dispatch_pipeline(
-        target_date: str | None = None,
-        resume_from: str | None = None,
-        commit_outputs: bool = False,
-        principal: Principal = Depends(require_principal),
-    ) -> dict:
-        # Dispatching while a run is active CANCELS it: daily-pipeline.yml sets
-        # cancel-in-progress for workflow_dispatch. Refuse rather than silently
-        # killing a run that may be 30 minutes into an expensive pipeline.
-        try:
-            active = github.in_flight()
-        except GitHubError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
-        if active:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    f"A pipeline run is already {active['status']} "
-                    f"({active['html_url']}). Dispatching now would cancel it."
-                ),
-            )
-
-        inputs: dict[str, str] = {"commit_outputs": str(bool(commit_outputs)).lower()}
-        if target_date:
-            inputs["target_date"] = target_date
-        if resume_from:
-            inputs["resume_from"] = resume_from
-
-        try:
-            github.dispatch("daily-pipeline.yml", inputs)
-        except GitHubError as exc:
-            store.record_action(principal.email, "pipeline-dispatch", target_date,
-                                "error", str(exc)[:500])
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
-
-        store.record_action(principal.email, "pipeline-dispatch", target_date,
-                            "started", f"commit_outputs={commit_outputs}")
-        return {"dispatched": True, "inputs": inputs}
-
     # --- heroes ---------------------------------------------------------------
 
-    @app.exception_handler(HeroError)
-    def hero_error(_: Request, exc: HeroError) -> JSONResponse:
+    @app.exception_handler(Refused)
+    def refused(_: Request, exc: Refused) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=exc.status)
 
     @app.get("/api/heroes/{date}")
-    def hero_page(date: str, principal: Principal = Depends(require_principal)) -> dict:
-        return heroes.page(date)
+    def hero_page(
+        date: str, review: str | None = None, principal: Principal = Depends(require_principal)
+    ) -> dict:
+        return heroes.page(date, review)
 
     @app.post("/api/heroes/{date}/drafts")
     def make_hero_draft(
         date: str, body: DraftRequest, principal: Principal = Depends(require_person)
     ) -> dict:
-        heroes.create(date, principal.email, body.mode, body.instructions, body.start_from)
-        return heroes.page(date)
+        heroes.create(date, principal.email, body.mode, body.instructions, body.start_from,
+                      body.review)
+        return heroes.page(date, body.review)
 
     @app.get("/api/heroes/{date}/drafts/{number}")
     def hero_draft(
@@ -482,8 +460,9 @@ def create_app(
     def discard_hero_draft(
         date: str, number: int, principal: Principal = Depends(require_person)
     ) -> dict:
+        review = (heroes.find(f"{_checked_date(date)}-{number:03d}") or {}).get("review")
         heroes.discard(date, number, principal.email)
-        return heroes.page(date)
+        return heroes.page(date, review)
 
     @app.post("/api/heroes/{date}/drafts/{number}/keep")
     def keep_hero_draft(
@@ -491,7 +470,15 @@ def create_app(
         principal: Principal = Depends(require_person),
     ) -> dict:
         heroes.keep(date, number, principal.email, body.live_sha256)
-        return heroes.page(date)
+        return heroes.page(date, heroes.draft(date, number)["review"])
+
+    @app.post("/api/heroes/{date}/drafts/{number}/use")
+    def use_hero_draft(
+        date: str, number: int, body: UseRequest,
+        principal: Principal = Depends(require_person),
+    ) -> dict:
+        """Put a draft into the re-run's report, which stays unpublished."""
+        return heroes.page(date, heroes.use(date, number, principal.email, body.draft_sha256))
 
     @app.post("/api/heroes/{date}/drafts/{number}/publish")
     def publish_hero_draft(
@@ -501,6 +488,60 @@ def create_app(
         heroes.publish(date, number, principal.email, body.draft_sha256, body.live_sha256)
         return heroes.page(date)
 
+    # --- re-runs --------------------------------------------------------------
+
+    @app.get("/api/queue")
+    def rerun_queue(principal: Principal = Depends(require_principal)) -> dict:
+        return {"queue": reruns.queue()}
+
+    @app.get("/api/days/{date}/rerun")
+    def rerun_offer(date: str, principal: Principal = Depends(require_principal)) -> dict:
+        return reruns.offer(_checked_date(date))
+
+    @app.post("/api/days/{date}/rerun")
+    def ask_for_rerun(date: str, principal: Principal = Depends(require_person)) -> dict:
+        reruns.add(_checked_date(date), principal.email)
+        wake()
+        return {"queue": reruns.queue()}
+
+    @app.get("/api/days/{date}/runs")
+    def runs_of_date(date: str, principal: Principal = Depends(require_principal)) -> dict:
+        return reruns.of_date(_checked_date(date))
+
+    @app.delete("/api/queue/{job_id}")
+    def remove_rerun(job_id: int, principal: Principal = Depends(require_person)) -> dict:
+        reruns.remove(job_id, principal.email)
+        wake()
+        return {"queue": reruns.queue()}
+
+    @app.get("/api/reviews/{job_id}")
+    def show_review(job_id: int, principal: Principal = Depends(require_principal)) -> dict:
+        return reruns.review(job_id)
+
+    @app.post("/api/reviews/{job_id}/publish")
+    def publish_rerun(
+        job_id: int, body: PublishReportRequest, principal: Principal = Depends(require_person)
+    ) -> dict:
+        reruns.publish(job_id, principal.email, body.report_id, body.live_id)
+        return reruns.review(job_id)
+
+    @app.post("/api/reviews/{job_id}/keep")
+    def keep_rerun(
+        job_id: int, body: KeepReportRequest, principal: Principal = Depends(require_person)
+    ) -> dict:
+        reruns.keep(job_id, principal.email, body.live_id)
+        return reruns.review(job_id)
+
+    @app.delete("/api/reviews/{job_id}")
+    def discard_rerun(job_id: int, principal: Principal = Depends(require_person)) -> dict:
+        reruns.discard(job_id, principal.email)
+        return reruns.review(job_id)
+
+    @app.delete("/api/reviews/{job_id}/hero")
+    def undo_rerun_hero(job_id: int, principal: Principal = Depends(require_person)) -> dict:
+        reruns.undo_hero(job_id, principal.email)
+        return reruns.review(job_id)
+
     # --- jobs -----------------------------------------------------------------
 
     @app.get("/api/jobs")
@@ -509,6 +550,7 @@ def create_app(
     ) -> dict:
         """Recent jobs, or with ?running=1 what is queued or running now."""
         heroes.settle()
+        reruns.settle()
         jobs = store.jobs(running=running, limit=50)
         if running:
             # The other actions are not jobs yet; systemd knows if they run.
@@ -524,72 +566,12 @@ def create_app(
     @app.get("/api/jobs/{job_id}")
     def show_job(job_id: int, principal: Principal = Depends(require_principal)) -> dict:
         heroes.settle()
+        reruns.settle()
         job = store.job(job_id)
         if job is None:
             raise HTTPException(status_code=404, detail="No such job.")
         output = heroes.output(job) if job["action"] in ACTIONS else []
         return {**job, "output": output}
-
-    # --- previews -----------------------------------------------------------
-
-    @app.get("/api/previews")
-    def list_previews(principal: Principal = Depends(require_principal)) -> dict:
-        return {"previews": [p.to_dict() for p in previews.list()]}
-
-    @app.post("/api/previews")
-    def create_preview(
-        kind: str, date: str, principal: Principal = Depends(require_principal)
-    ) -> dict:
-        try:
-            preview = previews.create(kind, date)
-            previews.seed_from_live(preview.job_id, date)
-        except PreviewError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        store.record_action(principal.email, "preview-create", preview.job_id, "success", kind)
-        return preview.to_dict()
-
-    @app.post("/api/previews/{job_id}/promote")
-    def promote_preview(
-        job_id: str, principal: Principal = Depends(require_principal)
-    ) -> dict:
-        """Start the publish unit for a preview.
-
-        Publishing is asynchronous: this returns the systemd unit, the panel
-        polls /api/actions/status/{unit}, and scripts/promote_preview.sh (as
-        ubuntu) copies, signs, pushes, and deletes the preview on success.
-        """
-        try:
-            files = previews.publishable_files(job_id)
-        except PreviewError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        if not files:
-            store.record_action(
-                principal.email, "preview-promote", job_id, "refused",
-                "no publishable files",
-            )
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    "This preview has no publishable files yet -- generation "
-                    "may still be running, or it may have failed."
-                ),
-            )
-        try:
-            unit = runner.start("promote", principal.email, arg=job_id)
-        except ActionError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return {"started": True, "unit": unit, "files": files}
-
-    @app.delete("/api/previews/{job_id}")
-    def discard_preview(
-        job_id: str, principal: Principal = Depends(require_principal)
-    ) -> dict:
-        try:
-            previews.discard(job_id)
-        except PreviewError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        store.record_action(principal.email, "preview-discard", job_id, "success", "")
-        return {"discarded": True}
 
     # `private`: Cloudflare is in front of this address and keeps images.
     _PRIVATE = {"Cache-Control": "private"}
@@ -604,42 +586,17 @@ def create_app(
     def serve_preview(
         job_id: str, path: str = "", principal: Principal = Depends(require_principal)
     ):
-        """Serve a preview's data files, and route its page to the SPA.
-
-        Only `data/...` is served from the preview tree. The page itself lives
-        at `/?preview=<job>&date=<date>`: the SvelteKit router has no
-        /preview/... route, so serving the bundle at this path would hydrate
-        straight into the 404 page instead of the report. The redirect keeps
-        old-style preview URLs working.
-        """
-        if job_id.startswith("hero-"):
-            found = heroes.file(job_id.removeprefix("hero-"), path)
-            if found is None:
-                raise HTTPException(status_code=404, detail="Not in this draft.")
-            if isinstance(found, bytes):
-                return Response(found, media_type="application/json",
-                                headers={"Cache-Control": "no-store"})
-            return FileResponse(found, media_type=_MEDIA_TYPES.get(found.suffix), headers=_PRIVATE)
-
-        preview = previews.get(job_id)
-        if preview is None:
-            raise HTTPException(status_code=404, detail="No such preview.")
-
-        # Data requests resolve against the preview tree.
-        if path.startswith("data/"):
-            root = previews.web_dir(job_id).resolve()
-            candidate = (root / path).resolve()
-            if not candidate.is_relative_to(root):
-                raise HTTPException(status_code=400, detail="Invalid path.")
-            if candidate.is_file():
-                return FileResponse(candidate)
-            raise HTTPException(status_code=404, detail="Not in this preview.")
-
-        if path in ("", "index.html"):
-            return RedirectResponse(
-                f"/?preview={preview.job_id}&date={preview.date}", status_code=307
-            )
-        raise HTTPException(status_code=404, detail="Previews serve only their data files.")
+        """Serve a draft's data files. Its page is `/?preview=<job>&date=<date>`:
+        the SvelteKit router has no /preview/... route."""
+        kind, _, name = job_id.partition("-")
+        owner = {"hero": heroes, "rerun": reruns}.get(kind)
+        found = owner.file(name, path) if owner else None
+        if found is None:
+            raise HTTPException(status_code=404, detail="Not in this draft.")
+        if isinstance(found, bytes):
+            return Response(found, media_type="application/json",
+                            headers={"Cache-Control": "no-store"})
+        return FileResponse(found, media_type=_MEDIA_TYPES.get(found.suffix), headers=_PRIVATE)
 
     # --- the site itself ------------------------------------------------------
     #
@@ -662,14 +619,13 @@ def create_app(
         """What the draft banner says, or None if there is no such draft."""
         if job_id.startswith("hero-"):
             draft = heroes.find(job_id.removeprefix("hero-"))
-            if draft is None:
+            if draft is None or draft["review"] and reruns.named(draft["review"]) is None:
                 return None
             day = datetime.strptime(draft["date"], "%Y-%m-%d")
             return f"Hero draft {draft['number']} for {day:%B} {day.day}, {day.year}"
-        preview = previews.get(job_id) if _PREVIEW_ID.fullmatch(job_id) else None
-        return preview and f"{preview.kind} preview for {preview.date}"
-
-    _PREVIEW_ID = re.compile(r"report-\d{4}-\d{2}-\d{2}")
+        if job_id.startswith("rerun-"):
+            return reruns.label(job_id.removeprefix("rerun-"))
+        return None
 
     @app.get("/{path:path}")
     def serve_site(

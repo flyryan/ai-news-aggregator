@@ -20,18 +20,14 @@ aatfadmin ALL=(root) NOPASSWD: /usr/local/sbin/aatf-admin-trigger rebuild-web
 aatfadmin ALL=(root) NOPASSWD: /usr/local/sbin/aatf-admin-trigger git-sync
 aatfadmin ALL=(root) NOPASSWD: /usr/local/sbin/aatf-admin-trigger admin-redeploy
 
-# The hero actions take a draft id, YYYY-MM-DD-NNN, so these rules must accept an
-# argument. The glob is as narrow as sudoers can express -- sudoers globs are
+# These take the id of a draft or a re-run, YYYY-MM-DD-NNN, so the rules must accept
+# an argument. The glob is as narrow as sudoers can express -- sudoers globs are
 # fnmatch, not regex, so there is no repetition operator and the character
 # classes are spelled out. The wrapper re-validates the full shape before the
 # value reaches a unit name.
 aatfadmin ALL=(root) NOPASSWD: /usr/local/sbin/aatf-admin-trigger hero-regen [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[0-9][0-9][0-9]
 aatfadmin ALL=(root) NOPASSWD: /usr/local/sbin/aatf-admin-trigger publish-hero [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[0-9][0-9][0-9]
-
-# promote takes a preview job id, report-YYYY-MM-DD. The prefix stays a literal
-# rather than a pattern; the wrapper and scripts/promote_preview.sh both
-# re-validate the full shape.
-aatfadmin ALL=(root) NOPASSWD: /usr/local/sbin/aatf-admin-trigger promote report-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]
+aatfadmin ALL=(root) NOPASSWD: /usr/local/sbin/aatf-admin-trigger publish-rerun [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[0-9][0-9][0-9]
 
 # No grants for status or logs, deliberately. `systemctl show <unit>` works
 # unprivileged (the panel's ActionRunner.status calls it without sudo), and

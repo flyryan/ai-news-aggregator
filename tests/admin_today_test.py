@@ -163,6 +163,7 @@ class RunStateTest(ReportsCase):
             "level": "bad",
             "links": [{"label": "See the failed step", "href": "https://gh/job/9#step:4:1",
                        "external": True}],
+            "rerun": "2026-12-30",
         }], state["attention"])
 
     def test_a_failed_run_after_todays_report_is_still_said(self):
@@ -171,6 +172,26 @@ class RunStateTest(ReportsCase):
         self.assertEqual("The newest run failed", self.state(github)["attention"][0]["title"])
         self.assertEqual("The run that started on Dec 29 at 6:30 PM failed. GitHub does not say for "
                          "which report.", self.state(github)["attention"][0]["text"])
+        github.runs[0]["display_title"] = "Daily Pipeline \u00b7 2026-12-28 \u00b7 watchdog"
+        self.assertEqual("The run that started on Dec 29 at 6:30 PM failed. It was for Dec 28.",
+                         self.state(github)["attention"][0]["text"])
+
+    def test_the_panels_own_runs_are_not_the_daily_run(self):
+        self.publish("2026-12-29")
+        panel = "Daily Pipeline \u00b7 2026-12-28 \u00b7 panel 7"
+        for own in (run(9, "in_progress", None), run(9, conclusion="failure")):
+            own.update(event="workflow_dispatch", display_title=panel)
+            state = self.state(FakeGitHub(own))
+            self.assertEqual(("idle", "No run is working on it."),
+                             (state["state"], state["attention"][0]["text"]))
+
+    def test_a_run_for_another_date_does_not_make_todays_report(self):
+        self.publish("2026-12-29")
+        other = run(9, "in_progress", None, event="workflow_dispatch")
+        other["display_title"] = "Daily Pipeline \u00b7 2026-12-28 \u00b7 workflow_dispatch"
+        state = self.state(FakeGitHub(other))
+        self.assertEqual(("running", "2026-12-28"), (state["state"], state["report_date"]))
+        self.assertEqual("The run that is going on is for Dec 28.", state["attention"][0]["text"])
 
     def test_a_later_success_or_cancellation_ends_it(self):
         self.publish("2026-12-30")

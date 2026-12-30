@@ -1,26 +1,97 @@
 """Minimal GitHub REST client for the admin panel.
 
-Only what the panel needs: list runs, dispatch, and read job logs. Logs are the
-reason a token is mandatory rather than optional -- run metadata is public on
-this repo, but the logs endpoint returns 403 unauthenticated.
+Only what the panel needs: list runs, dispatch, read job logs and artifacts.
+Logs and artifacts are the reason a token is mandatory rather than optional --
+run metadata is public on this repo, but those need one.
+
+The host has little memory, so nothing large is ever held whole: logs are read
+line by line and an artifact goes to disk, or is read in ranges.
 """
 
 from __future__ import annotations
 
+import hashlib
+import io
 import logging
-from typing import Any
+import zipfile
+from collections import deque
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Iterator
 
 import httpx
 
-__all__ = ["GitHubClient", "GitHubError"]
+__all__ = ["ACTIVE", "GitHubClient", "GitHubError"]
 
 logger = logging.getLogger("admin_service.github")
 
 API = "https://api.github.com"
 
 
+# Every state in which a run is still to come or going on.
+ACTIVE = ("in_progress", "queued", "requested", "waiting", "pending")
+
+_CHUNK = 1 << 16
+
+
 class GitHubError(RuntimeError):
-    pass
+    """`uncertain`: a request was sent, and whether it had an effect is unknown.
+    `gone`: GitHub does not have what was asked for."""
+
+    def __init__(self, message: str, *, uncertain: bool = False, gone: bool = False) -> None:
+        super().__init__(message)
+        self.uncertain, self.gone = uncertain, gone
+
+
+def _run(run: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": run.get("id"),
+        "run_number": run.get("run_number"),
+        "status": run.get("status"),
+        "conclusion": run.get("conclusion"),
+        "event": run.get("event"),
+        "display_title": run.get("display_title"),
+        "path": str(run.get("path") or "").split("@")[0],
+        "head_branch": run.get("head_branch"),
+        "actor": (run.get("actor") or {}).get("login"),
+        "head_sha": run.get("head_sha"),
+        "created_at": run.get("created_at"),
+        "updated_at": run.get("updated_at"),
+        "html_url": run.get("html_url"),
+        "run_attempt": run.get("run_attempt"),
+    }
+
+
+class _Ranges(io.RawIOBase):
+    """A file on a web server, of which only the parts that are read are fetched."""
+
+    def __init__(self, client: httpx.Client, url: str, size: int) -> None:
+        self._client, self._url, self._size, self._at = client, url, size, 0
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self._at
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        self._at = offset + {io.SEEK_SET: 0, io.SEEK_CUR: self._at, io.SEEK_END: self._size}[whence]
+        return self._at
+
+    def readinto(self, buffer: Any) -> int:
+        end = min(self._at + len(buffer), self._size)
+        if self._at >= end:
+            return 0
+        response = self._client.get(
+            self._url, headers={"Range": f"bytes={self._at}-{end - 1}"})
+        if response.status_code != 206 or len(response.content) != end - self._at:
+            raise GitHubError(f"part of an artifact could not be read ({response.status_code})")
+        buffer[:len(response.content)] = response.content
+        self._at = end
+        return len(response.content)
 
 
 class GitHubClient:
@@ -59,28 +130,17 @@ class GitHubClient:
                 "60/hour; set ADMIN_GITHUB_TOKEN for 5,000."
             )
         if response.status_code >= 400:
-            raise GitHubError(f"GitHub {response.status_code} for {path}")
+            raise GitHubError(f"GitHub {response.status_code} for {path}",
+                              gone=response.status_code == 404)
         return response.json()
 
-    def list_runs(self, workflow: str = "daily-pipeline.yml", limit: int = 30) -> list[dict]:
-        payload = self._get(f"/actions/workflows/{workflow}/runs", per_page=limit)
-        runs = []
-        for run in payload.get("workflow_runs", []):
-            runs.append({
-                "id": run.get("id"),
-                "run_number": run.get("run_number"),
-                "status": run.get("status"),
-                "conclusion": run.get("conclusion"),
-                "event": run.get("event"),
-                "display_title": run.get("display_title"),
-                "actor": (run.get("actor") or {}).get("login"),
-                "head_sha": run.get("head_sha"),
-                "created_at": run.get("created_at"),
-                "updated_at": run.get("updated_at"),
-                "html_url": run.get("html_url"),
-                "run_attempt": run.get("run_attempt"),
-            })
-        return runs
+    def list_runs(self, workflow: str = "daily-pipeline.yml", limit: int = 30,
+                  **where: str) -> list[dict]:
+        payload = self._get(f"/actions/workflows/{workflow}/runs", per_page=limit, **where)
+        return [_run(run) for run in payload.get("workflow_runs", [])]
+
+    def run(self, run_id: int) -> dict:
+        return _run(self._get(f"/actions/runs/{run_id}"))
 
     def run_jobs(self, run_id: int) -> list[dict]:
         """Jobs and steps for one run — the expandable detail in the panel.
@@ -125,65 +185,118 @@ class GitHubClient:
             })
         return jobs
 
-    def in_flight(self, workflow: str = "daily-pipeline.yml") -> dict | None:
-        """A queued or running run, if any.
+    def active_runs(self, workflow: str = "daily-pipeline.yml") -> list[dict]:
+        """Every run that waits or works, in whichever state GitHub has it."""
+        found: dict[int, dict] = {}
+        for status in ACTIVE:
+            payload = self._get(f"/actions/workflows/{workflow}/runs", status=status, per_page=20)
+            for run in payload.get("workflow_runs") or []:
+                found[run["id"]] = _run(run)
+        return list(found.values())
 
-        Dispatching while one is active would cancel it: daily-pipeline.yml sets
-        cancel-in-progress for workflow_dispatch.
-        """
-        for status in ("in_progress", "queued"):
-            payload = self._get(
-                f"/actions/workflows/{workflow}/runs", status=status, per_page=1
-            )
-            runs = payload.get("workflow_runs") or []
-            if runs:
-                return {"id": runs[0].get("id"), "status": status,
-                        "html_url": runs[0].get("html_url")}
-        return None
-
-    def dispatch(self, workflow: str, inputs: dict[str, str], ref: str = "main") -> None:
+    def dispatch(self, workflow: str, inputs: dict[str, Any], ref: str = "main") -> dict | None:
+        """Start a run. Returns its id and address, or None if GitHub gave none."""
         if not self._token:
-            raise GitHubError("dispatch requires ADMIN_GITHUB_TOKEN with actions:write")
+            raise GitHubError("Starting a run needs ADMIN_GITHUB_TOKEN with actions:write.")
         url = f"{API}/repos/{self._repo}/actions/workflows/{workflow}/dispatches"
         try:
             response = httpx.post(
-                url, headers=self._headers(),
-                json={"ref": ref, "inputs": inputs}, timeout=self._timeout,
+                url, headers=self._headers(), timeout=self._timeout,
+                json={"ref": ref, "inputs": inputs, "return_run_details": True},
             )
         except httpx.HTTPError as exc:
-            raise GitHubError(f"dispatch failed: {exc}") from exc
-        if response.status_code != 204:
-            raise GitHubError(f"dispatch returned {response.status_code}: {response.text[:200]}")
+            raise GitHubError(f"GitHub did not answer: {exc}", uncertain=True) from exc
+        if response.status_code >= 500:
+            raise GitHubError(f"GitHub answered with {response.status_code}.", uncertain=True)
+        if response.status_code not in (200, 204):
+            raise GitHubError(f"GitHub refused ({response.status_code}): {response.text[:200]}")
+        try:
+            body = response.json()
+            return {"id": int(body["workflow_run_id"]), "html_url": str(body["html_url"])}
+        except (KeyError, TypeError, ValueError):
+            return None
 
-    def job_logs(self, run_id: int, max_jobs: int = 5) -> str:
-        """Plain-text logs for a run's jobs.
+    # --- artifacts --------------------------------------------------------
 
-        Uses the per-job endpoint (plain text) rather than the run endpoint
-        (a zip). The redirect Location points at a DIFFERENT host, so the auth
-        header is deliberately not forwarded across it -- doing so would leak
-        the bearer token to a third-party origin.
+    def artifacts(self, run_id: int) -> list[dict]:
+        payload = self._get(f"/actions/runs/{run_id}/artifacts", per_page=100)
+        return [{
+            "id": a.get("id"), "name": a.get("name"), "size": a.get("size_in_bytes"),
+            "digest": str(a.get("digest") or ""), "expired": bool(a.get("expired")),
+            "run_id": (a.get("workflow_run") or {}).get("id"),
+        } for a in payload.get("artifacts") or []]
+
+    def _location(self, path: str) -> str:
+        """Where GitHub keeps a log or an artifact.
+
+        That is a different host, so the token is never sent there: following
+        the redirect with it would hand it to a third party.
         """
         if not self._token:
-            raise GitHubError("reading logs requires ADMIN_GITHUB_TOKEN")
+            raise GitHubError("Reading logs and artifacts needs ADMIN_GITHUB_TOKEN.")
+        try:
+            response = httpx.get(f"{API}/repos/{self._repo}{path}", headers=self._headers(),
+                                 follow_redirects=False, timeout=self._timeout)
+        except httpx.HTTPError as exc:
+            raise GitHubError(f"GitHub request failed: {exc}") from exc
+        if response.status_code not in (301, 302, 307) or not response.headers.get("location"):
+            raise GitHubError(f"GitHub {response.status_code} for {path}")
+        return response.headers["location"]
 
-        jobs = self._get(f"/actions/runs/{run_id}/jobs").get("jobs", [])
-        chunks: list[str] = []
-        for job in jobs[:max_jobs]:
-            job_id = job.get("id")
-            url = f"{API}/repos/{self._repo}/actions/jobs/{job_id}/logs"
+    def download_artifact(self, artifact: dict, target: Path) -> None:
+        """Save an artifact, and check that it is all there and unchanged."""
+        url = self._location(f"/actions/artifacts/{artifact['id']}/zip")
+        seen, digest = 0, hashlib.sha256()
+        try:
+            with httpx.stream("GET", url, timeout=self._timeout) as response:
+                if response.status_code != 200:
+                    raise GitHubError(f"The report could not be downloaded ({response.status_code}).")
+                with open(target, "wb") as file:
+                    for chunk in response.iter_bytes(_CHUNK):
+                        seen += len(chunk)
+                        if seen > artifact["size"]:
+                            break
+                        digest.update(chunk)
+                        file.write(chunk)
+        except httpx.HTTPError as exc:
+            raise GitHubError(f"The report could not be downloaded: {exc}") from exc
+        if seen != artifact["size"] or artifact["digest"] != f"sha256:{digest.hexdigest()}":
+            raise GitHubError("The downloaded report is not the file that GitHub describes.")
+
+    @contextmanager
+    def open_artifact(self, artifact: dict) -> Iterator[zipfile.ZipFile]:
+        """Look into an artifact without downloading it."""
+        url = self._location(f"/actions/artifacts/{artifact['id']}/zip")
+        try:
+            with httpx.Client(timeout=self._timeout) as client:
+                file = io.BufferedReader(_Ranges(client, url, artifact["size"]), _CHUNK)
+                with zipfile.ZipFile(file) as archive:
+                    yield archive
+        except (httpx.HTTPError, zipfile.BadZipFile) as exc:
+            raise GitHubError(f"An artifact could not be read: {exc}") from exc
+
+    # --- logs -------------------------------------------------------------
+
+    def log_lines(self, job_id: int) -> Iterator[str]:
+        """The log of one finished job, line by line, without GitHub's timestamps."""
+        url = self._location(f"/actions/jobs/{job_id}/logs")
+        try:
+            with httpx.stream("GET", url, timeout=self._timeout) as response:
+                if response.status_code != 200:
+                    raise GitHubError(f"The log could not be read ({response.status_code}).")
+                for line in response.iter_lines():
+                    stamp, _, text = line.partition(" ")
+                    yield text if stamp.endswith("Z") else line
+        except httpx.HTTPError as exc:
+            raise GitHubError(f"The log could not be read: {exc}") from exc
+
+    def job_logs(self, run_id: int, lines: int, max_jobs: int = 5) -> list[str]:
+        """The end of the log of a run's jobs."""
+        tail: deque[str] = deque(maxlen=lines)
+        for job in self.run_jobs(run_id)[:max_jobs]:
+            tail.append(f"===== {job['name'] or job['id']} =====")
             try:
-                head = httpx.get(
-                    url, headers=self._headers(),
-                    follow_redirects=False, timeout=self._timeout,
-                )
-                if head.status_code in (301, 302, 307):
-                    location = head.headers.get("location", "")
-                    # No Authorization here: different host, and forwarding a
-                    # bearer token across a redirect leaks it.
-                    body = httpx.get(location, timeout=self._timeout).text
-                else:
-                    body = head.text
-            except httpx.HTTPError as exc:
-                body = f"(could not fetch logs for job {job_id}: {exc})"
-            chunks.append(f"===== {job.get('name', job_id)} =====\n{body}")
-        return "\n\n".join(chunks)
+                tail.extend(self.log_lines(job["id"]))
+            except GitHubError as exc:
+                tail.append(f"(could not fetch logs for job {job['id']}: {exc})")
+        return list(tail)

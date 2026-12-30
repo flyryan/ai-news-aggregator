@@ -35,8 +35,8 @@ fi
 # action, so it comes from group membership, not sudo.
 usermod -aG systemd-journal "$USER_NAME"
 
-# Hero drafts and previews are written from both sides: the service
-# (aatfadmin) creates them, the hero, publish and promote units (ubuntu) write
+# Hero drafts and re-runs are written from both sides: the service
+# (aatfadmin) creates them, the hero and publish units (ubuntu) write
 # into and read from them. Setgid + group-writable + UMask=0002 in both units keeps either side
 # able to read and delete the other's files. Granting ubuntu the aatfadmin
 # group gives it nothing it does not already have -- ubuntu is in sudo and
@@ -45,19 +45,19 @@ usermod -aG systemd-journal "$USER_NAME"
 usermod -aG aatfadmin ubuntu
 
 install -d -o "$USER_NAME" -g "$USER_NAME" -m 0750 "$STATE_DIR"
-install -d -o "$USER_NAME" -g "$USER_NAME" -m 2770 "$STATE_DIR/previews"
+install -d -o "$USER_NAME" -g "$USER_NAME" -m 2770 "$STATE_DIR/reruns"
 install -d -o "$USER_NAME" -g "$USER_NAME" -m 2770 "$STATE_DIR/heroes"
 install -d -o root -g root -m 0755 "$APP_DIR"
 
 # The privileged-action mutex. Created here so both the admin units and
 # deploy.sh can flock it; deploy.sh skips locking when it does not exist.
-# Group-writable: the hero, publish and promote units flock it as ubuntu.
+# Group-writable: the hero and publish units flock it as ubuntu.
 touch "$STATE_DIR/privileged.lock"
 chown "$USER_NAME":"$USER_NAME" "$STATE_DIR/privileged.lock"
 chmod 0664 "$STATE_DIR/privileged.lock"
 
 # aatfadmin must be able to read the checkout: the dashboard reads committed
-# report data, previews seed from it, and /data on the admin origin serves it.
+# report data, reviews compare with it, and /data on the admin origin serves it.
 # /home/ubuntu is 0750 on this host, so grant traverse -- execute only, no
 # read -- with an ACL; the repo itself is already world-readable.
 if ! command -v setfacl >/dev/null 2>&1; then
@@ -83,6 +83,10 @@ for unit in "$HERE"/units/*.service; do
     install -o root -g root -m 0644 "$unit" "/etc/systemd/system/$(basename "$unit")"
 done
 
+# Replaced by aatf-publish-rerun@, which publishes only what a run made.
+rm -f /etc/systemd/system/aatf-promote@.service
+rmdir "$STATE_DIR/previews" 2>/dev/null || true
+
 install -d -o root -g "$USER_NAME" -m 0750 "$ENV_DIR"
 if [ ! -f "$ENV_FILE" ]; then
     echo "Creating $ENV_FILE with empty placeholders -- fill these in."
@@ -97,8 +101,8 @@ ADMIN_ALLOWED_EMAILS=
 # Optional: comma-separated Access service-token common names.
 ADMIN_ALLOWED_SERVICE_TOKENS=
 
-# GitHub API. Fine-grained PAT, this repo only. Actions: read (add write only
-# when workflow dispatch is enabled).
+# GitHub API. Fine-grained PAT, this repo only. Actions: read and write, which
+# re-runs need. Contents: read.
 ADMIN_GITHUB_TOKEN=
 ADMIN_GITHUB_REPO=flyryan/ai-news-aggregator
 
@@ -138,7 +142,7 @@ fi
 
 echo
 echo "Provisioned. Remaining host prerequisites the panel needs:"
-echo "  - hero drafts: repo venv with pipeline deps"
+echo "  - hero drafts and publishing a re-run: repo venv with pipeline deps"
 if ! grep -Eq "^OPENROUTER_API_KEY=.+" "$HERO_ENV_FILE"; then
     echo "    and OPENROUTER_API_KEY, which is not set in $HERO_ENV_FILE:"
     echo "    sudo $HERE/set_admin_key.py OPENROUTER_API_KEY hero"

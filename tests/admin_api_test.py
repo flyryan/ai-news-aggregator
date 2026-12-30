@@ -40,6 +40,7 @@ class _Verifier:
 
 class AdminApiCase(unittest.TestCase):
     env = {}
+    github = None
 
     def setUp(self):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -56,7 +57,7 @@ class AdminApiCase(unittest.TestCase):
                 "ADMIN_REPO_DIR": str(tmp / "repo"),
                 "ADMIN_SITE_DIR": str(tmp / "site"),
             }),
-            verifier=_Verifier(),
+            verifier=_Verifier(), github=self.github,
         )
         self.addCleanup(self.app.state.store.close)
         self.client = TestClient(self.app, base_url="http://127.0.0.1:8200",
@@ -90,23 +91,23 @@ class RequestChecksTest(AdminApiCase):
         self.start.assert_not_called()
 
     def test_changes_from_another_origin_are_refused(self):
-        changes = (("POST", "/api/actions/git-sync"), ("POST", "/api/pipeline/dispatch"),
-                   ("POST", f"/api/previews?kind=report&date={DATE}"),
-                   ("POST", f"/api/previews/report-{DATE}/promote"),
-                   ("DELETE", f"/api/previews/report-{DATE}"),
+        changes = (("POST", "/api/actions/git-sync"), ("POST", f"/api/days/{DATE}/rerun"),
+                   ("DELETE", "/api/queue/1"), ("DELETE", "/api/reviews/1"),
+                   ("POST", "/api/reviews/1/publish"), ("POST", "/api/reviews/1/keep"),
+                   ("DELETE", "/api/reviews/1/hero"),
                    ("POST", f"/api/heroes/{DATE}/drafts"),
                    ("DELETE", f"/api/heroes/{DATE}/drafts/1"),
                    ("POST", f"/api/heroes/{DATE}/drafts/1/keep"),
+                   ("POST", f"/api/heroes/{DATE}/drafts/1/use"),
                    ("POST", f"/api/heroes/{DATE}/drafts/1/publish"))
         origins = ({}, {"Origin": "null"}, {"Origin": "https://news.aatf.ai"},
                    {"Origin": "http://admin.aatf.ai"}, {"Origin": f"{ORIGIN}.example.com"})
-        with patch.object(self.app.state.github, "in_flight") as in_flight:
-            for method, path in changes:
-                for origin in origins:
-                    with self.subTest(path=path, origin=origin):
-                        response = self.request(method, path, SIGNED_IN, AJAX, origin)
-                        self.assertEqual(403, response.status_code)
-        in_flight.assert_not_called()
+        for method, path in changes:
+            for origin in origins:
+                with self.subTest(path=path, origin=origin):
+                    response = self.request(method, path, SIGNED_IN, AJAX, origin)
+                    self.assertEqual(403, response.status_code)
+        self.assertEqual([], self.app.state.store.reruns())
         self.start.assert_not_called()
 
     def test_the_checks_do_not_replace_the_access_token(self):

@@ -1,5 +1,9 @@
 name: Daily Pipeline
 
+# The admin panel reads the report date and who asked for the run from here
+# (admin_service/runs.py). "today" is the date in New York when the run began.
+run-name: "Daily Pipeline · ${{ inputs.target_date || 'today' }} · ${{ inputs.requested_by || github.event_name }}"
+
 on:
   schedule:
     # GitHub cron is UTC-only. These two entries cover 3 AM America/New_York
@@ -26,12 +30,26 @@ on:
         required: false
         default: true
         type: boolean
+      supersede:
+        description: "Cancel a run that is already going. Off: wait for it, or, with commit_outputs off, run beside it."
+        required: false
+        default: true
+        type: boolean
+      requested_by:
+        description: "Who asked for this run, for the run's name. The watchdog and the admin panel set it."
+        required: false
+        type: string
 
 permissions:
   contents: write
 
 concurrency:
-  group: daily-pipeline-${{ github.ref }}
+  #
+  # A re-run for review (the admin panel's: supersede and commit_outputs both
+  # off) publishes nothing, so it gets a group of its own. It can then neither
+  # cancel another run nor be cancelled by one, not even while it waits.
+  # Written with !, because `inputs.x == false` is also true for a schedule.
+  group: "daily-pipeline-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && !inputs.supersede && !inputs.commit_outputs && format('-review-{0}', github.run_id) || '' }}"
   # Only a manual dispatch cancels an in-flight run, so a manual re-run
   # supersedes an overlapping scheduled run instead of double-publishing the
   # same day (see the 2026-07-08 double run). Scheduled runs must NOT cancel
@@ -39,7 +57,7 @@ concurrency:
   # rely on the ET gate below to pick the nominal 3 AM run. A plain
   # `cancel-in-progress: true` would let the 8 AM UTC cron kill the still-running
   # 3 AM run, then gate itself out — publishing nothing.
-  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' && inputs.supersede }}
 
 jobs:
   daily-pipeline:
@@ -781,7 +799,7 @@ jobs:
           echo "committed=true" >> "$GITHUB_OUTPUT"
 
       - name: Upload generated outputs without committing
-        if: steps.schedule_gate.outputs.should_run == 'true' && env.COMMIT_OUTPUTS != 'true'
+        if: steps.schedule_gate.outputs.should_run == 'true' && env.COMMIT_OUTPUTS != 'true' && inputs.supersede
         uses: actions/upload-artifact@v4
         with:
           name: generated-pipeline-output
@@ -789,6 +807,18 @@ jobs:
             web/data
             config/model_releases.yaml
             config/ecosystem_context.yaml
+          if-no-files-found: error
+
+      # The admin panel's re-run: only the report that this run made. The panel
+      # shows it next to the live one, and publishing it is a separate step.
+      - name: Upload the report for review
+        if: steps.schedule_gate.outputs.should_run == 'true' && env.COMMIT_OUTPUTS != 'true' && !inputs.supersede
+        uses: actions/upload-artifact@v4
+        with:
+          name: report-for-review
+          path: |
+            web/data/${{ inputs.target_date }}
+            config/model_releases.yaml
           if-no-files-found: error
 
       # orchestrator_result is here so a lost replay stays rebuildable. All of

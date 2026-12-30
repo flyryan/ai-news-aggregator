@@ -17,7 +17,7 @@ import sqlite3
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 __all__ = ["AdminStore"]
 
@@ -57,6 +57,24 @@ CREATE TABLE IF NOT EXISTS balance_history (
     balance     REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS balance_vendor_ts ON balance_history(vendor, ts DESC);
+
+-- One row per re-run that was asked for. `job` is its row in `jobs`, which ends
+-- when there is a report to review or none will come. This row goes on until
+-- the report is published, discarded or expired. `data` is JSON.
+CREATE TABLE IF NOT EXISTS reruns (
+    job         INTEGER PRIMARY KEY,
+    name        TEXT NOT NULL UNIQUE,
+    date        TEXT NOT NULL,
+    state       TEXT NOT NULL,
+    data        TEXT NOT NULL
+);
+
+-- What was learned about a finished GitHub run. It does not change any more.
+CREATE TABLE IF NOT EXISTS runs (
+    run_id      INTEGER PRIMARY KEY,
+    report_date TEXT,
+    cost_usd    REAL
+);
 
 -- One row per open incident. `fingerprint` identifies the incident (not the
 -- day), so a source that stays broken for three weeks alerts once rather than
@@ -174,6 +192,41 @@ class AdminStore:
 
     def last_job(self, action: str, target: str) -> dict[str, Any] | None:
         return next(iter(self.jobs(action=action, target=target, limit=1)), None)
+
+    # --- re-runs ------------------------------------------------------------
+
+    def add_rerun(self, job_id: int, name: str, date: str, state: str) -> None:
+        self._write("INSERT INTO reruns (job, name, date, state, data) VALUES (?, ?, ?, ?, '{}')",
+                    (job_id, name, date, state))
+
+    def reruns(self, states: Iterable[str] | None = None) -> list[dict[str, Any]]:
+        """In the order in which they were asked for."""
+        rows = self._read(
+            "SELECT reruns.*, jobs.principal, jobs.started_at AS asked_at"
+            " FROM reruns JOIN jobs ON jobs.id = reruns.job ORDER BY job")
+        wanted = None if states is None else set(states)
+        return [{**json.loads(row["data"]), **{k: row[k] for k in row.keys() if k != "data"}}
+                for row in rows if wanted is None or row["state"] in wanted]
+
+    def rerun(self, job_id: int) -> dict[str, Any] | None:
+        return next((entry for entry in self.reruns() if entry["job"] == job_id), None)
+
+    def update_rerun(self, job_id: int, was: str, state: str | None = None, **data: Any) -> bool:
+        """Change an entry that is still in the state `was`. False if it is not:
+        somebody else was faster. A value of None is removed."""
+        cursor = self._write(
+            "UPDATE reruns SET state = ?, data = json_patch(data, ?) WHERE job = ? AND state = ?",
+            (state or was, json.dumps(data), job_id, was))
+        return bool(cursor.rowcount)
+
+    # --- finished GitHub runs -------------------------------------------------
+
+    def learn_run(self, run_id: int, report_date: str | None, cost_usd: float | None) -> None:
+        self._write("INSERT OR REPLACE INTO runs (run_id, report_date, cost_usd) VALUES (?, ?, ?)",
+                    (run_id, report_date, cost_usd))
+
+    def known_runs(self) -> dict[int, dict[str, Any]]:
+        return {row["run_id"]: dict(row) for row in self._read("SELECT * FROM runs")}
 
     # --- balances ---------------------------------------------------------
 

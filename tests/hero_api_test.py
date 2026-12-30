@@ -517,7 +517,7 @@ class JobsTest(HeroCase):
 
     def test_the_hero_jobs_cannot_be_started_around_the_review(self):
         self.draft(b"draft one")
-        for action in ("hero-regen", "publish-hero", "promote"):
+        for action in ("hero-regen", "publish-hero", "publish-rerun"):
             response = self.client.post(f"/api/actions/{action}?arg={DATE}-001")
             self.assertEqual(400, response.status_code)
         self.assertEqual(1, len(self.host.started))

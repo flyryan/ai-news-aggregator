@@ -78,13 +78,13 @@ ACTIONS: dict[str, ActionSpec] = {
         description="Re-sync and restart the admin service itself",
         danger="medium",
     ),
-    "promote": ActionSpec(
-        name="promote",
-        unit="aatf-promote@{arg}.service",
-        needs_arg=True,  # the preview job id, report-YYYY-MM-DD
-        description="Publish an approved preview to the live site",
+    "publish-rerun": ActionSpec(
+        name="publish-rerun",
+        unit="aatf-publish-rerun@{arg}.service",
+        needs_arg=True,  # the re-run, YYYY-MM-DD-NNN
+        description="Publish a reviewed re-run to the live site",
         danger="high",  # signed commit to main; deploys to the public site
-        internal=True,  # the Preview panel drives this, with its own confirm
+        internal=True,  # the review screen drives this, with its own confirm
     ),
 }
 
