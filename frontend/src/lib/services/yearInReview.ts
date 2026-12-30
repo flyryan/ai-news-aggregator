@@ -7,7 +7,11 @@
  */
 
 export const FILM_URL = 'https://2026.aatf.ai/';
-/** Starts the film by itself. Only for the "Play the film" buttons; other links wait for a click. */
+/**
+ * Starts the film by itself. Only for the "Play the film" buttons; other links
+ * wait for a click. Don't put rel="noreferrer" on these links: Chrome then starts
+ * the film without sound.
+ */
 export const PLAY_URL = `${FILM_URL}#play`;
 
 /** Appears together with this edition... */
