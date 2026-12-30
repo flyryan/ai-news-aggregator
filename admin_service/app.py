@@ -4,6 +4,11 @@ Auth is a dependency on every route except /api/health, which exists so
 systemd and a human with SSH can tell the process is alive without holding a
 token. Health returns liveness only -- never configuration or version detail
 that would help someone probing the origin.
+
+The Access session rides along on any request a browser makes to this origin,
+including one that another site caused. So every /api call except /api/health
+must also carry X-Requested-With, and every request that changes something must
+come from the panel's own Origin.
 """
 
 from __future__ import annotations
@@ -83,6 +88,28 @@ def create_app(
     app.state.runner = runner
     app.state.previews = previews
     app.state.github = github
+
+    @app.middleware("http")
+    async def check_request(request: Request, call_next):
+        # Middleware rather than a dependency, so a route added later cannot
+        # forget it. It runs before the Access check and never replaces it.
+        path = request.scope["path"]
+        problem = None
+        if (
+            path.startswith("/api/")
+            and path != "/api/health"
+            and request.headers.get("x-requested-with", "").lower() != "xmlhttprequest"
+        ):
+            problem = "This request needs the header X-Requested-With: XMLHttpRequest."
+        elif (
+            request.method not in ("GET", "HEAD", "OPTIONS")
+            and request.headers.get("origin", "") not in settings.admin_origins
+        ):
+            problem = "Changes are accepted only from the admin panel's own address."
+        if problem:
+            logger.warning("refused %s %r: %s", request.method, path, problem)
+            return JSONResponse({"detail": problem}, status_code=403)
+        return await call_next(request)
 
     def require_principal(request: Request) -> Principal:
         # Local development only. ADMIN_DEV is never set on the host: the

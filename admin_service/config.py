@@ -9,6 +9,7 @@ unauthenticated service -- the failure mode this service must never have is
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
@@ -31,6 +32,28 @@ def _require(env: Mapping[str, str], key: str) -> str:
     return value
 
 
+DEFAULT_ADMIN_ORIGIN = "https://admin.aatf.ai"
+
+# https for any host; plain http only for a service running on this machine.
+_ORIGIN = re.compile(
+    r"https://[a-z0-9.-]+(:\d+)?|http://(localhost|127\.0\.0\.1)(:\d+)?"
+)
+
+
+def _admin_origins(raw: str) -> frozenset[str]:
+    """Origins the panel is opened on. Several are allowed for local dev."""
+    origins = frozenset(
+        part.strip().rstrip("/").lower() for part in raw.split(",") if part.strip()
+    )
+    for origin in origins:
+        if not _ORIGIN.fullmatch(origin):
+            raise ConfigError(
+                f"ADMIN_ORIGIN has {origin!r}, which is not an origin such as "
+                f"{DEFAULT_ADMIN_ORIGIN!r}."
+            )
+    return origins or frozenset({DEFAULT_ADMIN_ORIGIN})
+
+
 @dataclass(frozen=True)
 class AdminSettings:
     cf_team_domain: str
@@ -44,6 +67,7 @@ class AdminSettings:
     site_dir: Path
     github_token: str
     github_repo: str
+    admin_origins: frozenset[str] = frozenset({DEFAULT_ADMIN_ORIGIN})
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "AdminSettings":
@@ -98,6 +122,7 @@ class AdminSettings:
             # Optional: read-only views work without it; actions and logs do not.
             github_token=(env.get("ADMIN_GITHUB_TOKEN") or "").strip(),
             github_repo=(env.get("ADMIN_GITHUB_REPO") or "flyryan/ai-news-aggregator").strip(),
+            admin_origins=_admin_origins(env.get("ADMIN_ORIGIN") or ""),
         )
 
     def issuer_url(self) -> str:

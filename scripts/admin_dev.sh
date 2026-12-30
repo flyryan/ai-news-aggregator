@@ -15,6 +15,8 @@ export ADMIN_DEV=1
 export ADMIN_CF_TEAM_DOMAIN="${ADMIN_CF_TEAM_DOMAIN:-dev.cloudflareaccess.com}"
 export ADMIN_CF_AUD="${ADMIN_CF_AUD:-dev-aud}"
 export ADMIN_ALLOWED_EMAILS="${ADMIN_ALLOWED_EMAILS:-dev@localhost}"
+# The Vite dev server, and this service opened directly (previews need that).
+export ADMIN_ORIGIN="${ADMIN_ORIGIN:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:8200,http://127.0.0.1:8200}"
 export ADMIN_REPO_DIR="${ADMIN_REPO_DIR:-$PWD}"
 export ADMIN_STATE_DB="${ADMIN_STATE_DB:-$PWD/data/admin-dev/admin.sqlite3}"
 

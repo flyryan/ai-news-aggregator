@@ -44,6 +44,8 @@ jobs:
         working-directory: frontend
       - run: npm run test:promo
         working-directory: frontend
+      - run: npm run test:admin
+        working-directory: frontend
 
   news-shadow-contracts:
     name: Offline news shadow contracts
@@ -89,6 +91,9 @@ jobs:
         run: python3 -m unittest tests.preview_base_test -v
       - name: Preview job ids, unit paths, and allowlists stay in lockstep
         run: python3 -m unittest tests.preview_wiring_test -v
+      # Runs the real nginx.conf in docker, which ubuntu-latest has.
+      - name: news.aatf.ai/admin leads to the panel's own address
+        run: python3 -m unittest tests.admin_redirect_test -v
       - name: Replay publish gate catches keys, not kebab-case (2026-07-31)
         run: python3 -m unittest tests.replay_secret_guard_test -v
       - name: LessWrong browser proxy scheme is Chromium-legal (2026-08-05..08 outage)
@@ -159,10 +164,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install deps for JWT verification
-        run: python3 -m pip install --no-input "PyJWT[crypto]>=2.9" "fastapi>=0.115"
+      - name: Install the admin service's own dependencies
+        run: python3 -m pip install --no-input -r admin_service/requirements.txt
       - name: Access-JWT verification rejects forged, expired, and mis-scoped tokens
         run: python3 -m unittest tests.admin_auth_test -v
+      - name: API calls need the panel's header, changes need its Origin
+        run: python3 -m unittest tests.admin_api_test -v
 
   pipeline-contracts:
     name: Lookback window + partial-spend billing guards
