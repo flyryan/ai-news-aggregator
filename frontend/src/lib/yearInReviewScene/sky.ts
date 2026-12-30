@@ -11,19 +11,24 @@ const flicker=(x:number)=>{const i=Math.floor(x),u=x-i;return mix(rand(i),rand(i
 export const tones=[[1,.74,.32],[1,.90,.72],[1,.44,.52],[.38,.92,.95],[.45,1,.62]] as const
 export const salts=[[1,.70,.28],[1,.90,.70],[1,.36,.48],[.30,.88,.88],[.42,1,.52]] as const
 const [gold,white,rose,teal,green]=[0,1,2,3,4]
-export const slots=6,lasts=5.2
+export const slots=8,lasts=5.2
+// How early the next one is known: before it rises, and before a blink that would come too near.
+const ahead=1.8
 export class Evening{
   // One line for each shell that may still be seen.
   at=new Float64Array(slots).fill(-1e9);x=new Float32Array(slots);y=new Float32Array(slots);size=new Float32Array(slots)
   kind=new Uint8Array(slots);tone=new Uint8Array(slots);bright=new Float32Array(slots);seed=new Float32Array(slots);count=new Uint16Array(slots);rises=new Float32Array(slots)
-  private n=0;private state=0;private next=0;private last=0;private before=0;private place=-1;private lastTone=-1
-  constructor(private scene:Scene,private start:number){this.reset()}
-  private reset(){this.at.fill(-1e9);this.n=0;this.state=(Math.imul(this.start|0,2654435761)^0x9e3779b9)>>>0;this.next=2.05;this.last=this.before=-9;this.place=this.lastTone=-1}
+  // When he looks at one of them, and for how long: the last two times.
+  looks=new Float64Array(2).fill(-1e9);stays=new Float64Array(2)
+  private n=0;private state=0;private next=0;private last=0;private before=0;private looked=0;private place=-1;private lastTone=-1
+  private scene:Scene;private start:number
+  constructor(scene:Scene,start:number){this.scene=scene;this.start=start;this.reset()}
+  private reset(){this.at.fill(-1e9);this.n=0;this.state=(Math.imul(this.start|0,2654435761)^0x9e3779b9)>>>0;this.next=2.05;this.last=this.before=-9;this.looked=-2;this.looks.fill(-1e9);this.place=this.lastTone=-1}
   private roll(){let t=this.state=this.state+0x6d2b79f5|0;t=Math.imul(t^t>>>15,t|1);t^=t+Math.imul(t^t>>>7,t|61);return((t^t>>>14)>>>0)/4294967296}
   /** Everything that is in the air at t. */
   until(t:number){
-    if(t<this.last-1.2)this.reset()
-    while(this.next-1.2<=t)this.launch()
+    if(t<this.last-ahead)this.reset()
+    while(this.next-ahead<=t)this.launch()
   }
   private launch(){
     const sky=this.scene.sky,i=this.n%slots,at=this.next,first=this.n===0
@@ -49,7 +54,12 @@ export class Evening{
     const r=this.roll()
     const kind=far?0:first?1:tone===gold?(r<.55?1:r<.8?3:0):tone===white?(r<.6?3:0):(r<.55?2:0)
     this.tone[i]=tone;this.kind[i]=kind;this.at[i]=at;this.seed[i]=1+this.roll()*97;this.rises[i]=far?.7:mix(.85,1.1,this.roll())
-    this.count[i]=far?34:Math.round((kind===1?56:kind===3?64:74)*mix(.85,1.1,this.roll()))
+    this.count[i]=far?34:Math.round((kind===1?60:kind===3?68:78)*mix(.85,1.1,this.roll())*Math.sqrt(places?Math.max(1,this.size[i]/(sky!.unit*.2)):1))
+    // Now and then a big one makes him look, once it is there to be seen.
+    const curious=this.roll(),long=this.roll()
+    if(!far&&!first&&this.bright[i]>(places?.72:.6)&&at-this.looked>7&&curious<.6){
+      this.looked=at;this.looks[0]=this.looks[1];this.stays[0]=this.stays[1];this.looks[1]=at+.20+.12*long;this.stays[1]=1.15+.7*long
+    }
     // When: no beat. Sometimes two together, sometimes nothing for a while. Never three in a second.
     const g=this.roll(),q=this.roll()
     let gap=g<.24?mix(.38,.75,q):g<.80?mix(1.25,2.7,q):mix(3.2,5.4,q)

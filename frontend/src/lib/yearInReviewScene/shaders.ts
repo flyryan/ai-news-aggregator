@@ -13,7 +13,7 @@ vec2 toTail(vec2 p){
 }
 vec3 map(vec2 p){vec2 q=(p-box.xy)/box.zw;vec2 i=step(vec2(0.),q)*step(q,vec2(1.));return textureLod(maps,q,mapsLod).rgb*i.x*i.y;}
 `
-export const most=6
+export const most=8
 export const quad=/* glsl */`#version 300 es
 in vec2 corner;void main(){gl_Position=vec4(corner*2.-1.,0.,1.);}`
 export const room=head+/* glsl */`
@@ -22,7 +22,7 @@ uniform sampler2D base,plate,bends,room,him,eyes;
 uniform vec2 stage,canvas;uniform vec4 hbox,ebox,lods;uniform float startsAt,scale;
 uniform vec2 plant,ends;uniform vec4 chest;uniform vec2 breath;            // now, and a little later
 uniform vec2 neck,earA,earB;uniform vec4 head;                        // nod, ears, hair
-uniform vec4 eye[2];uniform vec3 up[2],down[2];uniform vec4 wide[2];uniform float blink,lash;
+uniform vec4 eye[2];uniform vec3 up[2],down[2];uniform vec4 wide[2];uniform float blink,lash,look;uniform vec3 wash;
 uniform vec3 one,two;uniform vec4 glow[${most}],from[${most}];uniform vec4 window;uniform float old,unit;uniform vec2 near;
 vec3 linear(vec3 c){return mix(c/12.92,pow((c+.055)/1.055,vec3(2.4)),step(.04045,c));}
 vec3 screen(vec3 c){return mix(c*12.92,1.055*pow(max(c,0.),vec3(1./2.4))-.055,step(.0031308,c));}
@@ -44,13 +44,17 @@ vec2 toBody(vec2 p){
 // The lid is an edge that comes down over the eye, with its line of lashes on it. What
 // it leaves above itself is the skin of the closed eye.
 vec3 lids(vec2 q,vec3 open){
-  if(blink<=0.)return open;
-  vec3 c=open;
+  if(blink<=0.&&look<=0.)return open;
+  vec3 c=open;vec2 at=(q-ebox.xy)/ebox.zw*vec2(1.,.5);float z=max(0.,lods.x);
+  // The lower half of that picture: his eyes on the window. Only what lies under the lashes.
+  vec3 away=look>0.?textureLod(eyes,vec2(at.x,clamp(at.y,0.,.485)+.5),z).rgb:open;
   for(int i=0;i<2;i++){
     vec2 m=(q-eye[i].xy)/eye[i].zw;float here=1.-smoothstep(.76,1.,dot(m,m));
     if(here<=0.)continue;
+    open=mix(c,away,look*smoothstep(-.4,.8,q.y-dot(up[i],vec3(1.,m.x,m.x*m.x))));
+    if(blink<=0.){c=mix(c,open,here);continue;}
     vec3 way=mix(up[i],down[i],blink);float u=m.x,y=dot(way,vec3(1.,u,u*u)),steep=(way.y+2.*way.z*u)/eye[i].z,off=(q.y-y)/sqrt(1.+steep*steep);
-    vec3 shut=textureLod(eyes,(q-ebox.xy)/ebox.zw,max(0.,lods.x)).rgb;
+    vec3 shut=textureLod(eyes,vec2(at.x,min(at.y,.485)),z).rgb;
     vec2 ends=mix(wide[i].xy,wide[i].zw,blink);
     float along=(u-ends.x)/(ends.y-ends.x),thick=lash*smoothstep(0.,.22,along)*smoothstep(1.,.78,along);
     float covered=smoothstep(.7,-.7,off),low=dot(down[i],vec3(1.,u,u*u));
@@ -97,6 +101,8 @@ void main(){
   // Every wall gives a little of it back.
   float close=exp(-length((p-window.xy)/window.zw));
   more+=own*(one+two)*(near.x+near.y*close)*(1.-sky);
+  // What comes through the window also lies softly on him, on the side he turns to it.
+  more+=own*(one+two)*him1*wash.z*smoothstep(wash.x,wash.y,p.x);
   if(sky>0.){
     vec3 air=vec3(0.);
     for(int i=0;i<${most};i++){

@@ -1,5 +1,6 @@
 import {scenes,type Scene} from './data.ts'
 import {quad,room,star,starVertex,parts,most} from './shaders.ts'
+import {Eyes} from './eyes.ts'
 import {Evening,ease,lasts,mix,rand,salts,slots,tones} from './sky.ts'
 
 export type SceneName=keyof typeof scenes
@@ -36,19 +37,6 @@ const picture=async(src:string)=>{
   await img.decode()
   return img
 }
-// A blink: the lid is down within 70 ms, and slower up again.
-const lid=(u:number)=>u<=0||u>=.21?0:u<.07?ease(0,.07,u):u<.10?1:1-ease(.10,.21,u)
-const slot=4.1
-export function blinks(t:number,seed:number){
-  let shut=0
-  for(let k=Math.floor(t/slot)-1;k<=Math.floor(t/slot);k++){
-    if(k<0||rand(k*3.1+seed)<.20)continue
-    const at=(k+.40+.55*rand(k*1.7+seed+.3))*slot
-    shut=Math.max(shut,lid(t-at))
-    if(rand(k*2.3+seed+.6)<.22)shut=Math.max(shut,lid(t-at-.30))
-  }
-  return shut
-}
 // An ear flicks twice, quickly, and is still again.
 const flick=(u:number)=>u<=0||u>.75?0:Math.sin(u*21)*Math.exp(-u*5.5)*ease(0,.05,u)
 function twitch(t:number,seed:number,every:number){
@@ -66,6 +54,7 @@ function breathe(t:number){
 export async function createScene(canvas:HTMLCanvasElement,{scene:name,assetBase,video,onfail,seed=Math.floor(Math.random()*1e6),still=false}:Options):Promise<LiveScene>{
   const scene:Scene|undefined=scenes[name]
   if(!scene)throw new Error('no such scene')
+  if(!still&&matchMedia('(prefers-reduced-motion: reduce)').matches)throw new Error('reduced motion')
   const dir=assetBase.replace(/\/$/,'')+'/',[W,H]=scene.size
   const pictures=await Promise.all([picture(dir+name+'.webp'),...files.map(f=>picture(dir+name+'-'+f+'.webp'))])
   const gl=canvas.getContext('webgl2',{alpha:true,premultipliedAlpha:true,antialias:false,depth:false,stencil:false,powerPreference:'low-power',failIfMajorPerformanceCaveat:!still})
@@ -119,18 +108,18 @@ export async function createScene(canvas:HTMLCanvasElement,{scene:name,assetBase
     gl.useProgram(rooms.p)
     gl.uniform4fv(r.hbox,scene.him);gl.uniform4fv(r.ebox,scene.eyes);gl.uniform1f(r.startsAt,scene.startsAt)
     gl.uniform2fv(r.plant,plant);gl.uniform2fv(r.ends,scene.ends??[W+1,W+2]);gl.uniform4fv(r.chest,chest);gl.uniform2fv(r.neck,neck);gl.uniform2fv(r.earA,ears[0]);gl.uniform2fv(r.earB,ears[1])
-    gl.uniform4fv(r.eye,eye.flat());gl.uniform3fv(r.up,scene.up);gl.uniform3fv(r.down,scene.down);gl.uniform1f(r.lash,scene.lash);gl.uniform4fv(r.wide,scene.wide)
+    gl.uniform4fv(r.eye,eye.flat());gl.uniform3fv(r.up,scene.up);gl.uniform3fv(r.down,scene.down);gl.uniform1f(r.lash,scene.lash);gl.uniform3fv(r.wash,scene.wash);gl.uniform4fv(r.wide,scene.wide)
     gl.uniform4fv(r.window,sky?.window??[W,0,W*.3,H]);gl.uniform1f(r.unit,sky?.unit??1);gl.uniform2fv(r.near,near)
     if(stars&&sky){gl.useProgram(stars.p);gl.uniform1f(stars.at.unit,sky.unit);gl.uniform1f(stars.at.foot,sky.foot)}
 
-    const evening=new Evening(scene,seed),glow=new Float32Array(most*4),from=new Float32Array(most*4),one=new Float32Array(3),two=new Float32Array(3)
+    const evening=new Evening(scene,seed),eyes=new Eyes(evening,seed),glow=new Float32Array(most*4),from=new Float32Array(most*4),one=new Float32Array(3),two=new Float32Array(3)
     let left=0,right=1,scale=0
     const measure=()=>{
       // As many pixels as the screen has there, never more than the painting.
       const wide=canvas.clientWidth||W,s=Math.min(1,wide*(globalThis.devicePixelRatio||1)/W),w=Math.max(1,Math.round(W*s)),h=Math.max(1,Math.round(H*s))
       if(w===canvas.width&&h===canvas.height&&scale)return false
       canvas.width=w;canvas.height=h;scale=w/W
-      const fine=Math.max(0,Math.log2(1/scale)-.12),rough=Math.max(0,Math.log2(scene.roomScale/scale))
+      const fine=Math.max(0,Math.log2(1/scale)-.35),rough=Math.max(0,Math.log2(scene.roomScale/scale))
       gl.viewport(0,0,w,h)
       gl.useProgram(rooms.p);gl.uniform2f(r.canvas,w,h);gl.uniform1f(r.scale,scale);gl.uniform1f(r.mapsLod,fine)
       gl.uniform4f(r.lods,fine,fine,rough,.5*2**rough/(H*scene.roomScale))
@@ -154,11 +143,12 @@ export async function createScene(canvas:HTMLCanvasElement,{scene:name,assetBase
       gl.enable(gl.SCISSOR_TEST);gl.scissor(l,0,Math.max(1,e-l),canvas.height)
       gl.useProgram(rooms.p)
       gl.uniform3fv(r.one,one);gl.uniform3fv(r.two,two);gl.uniform4fv(r.glow,glow);gl.uniform4fv(r.from,from);gl.uniform1f(r.old,t)
-      const on=ease(0,3.5,t),now=breathe(t),later=breathe(t-.32),last1=breathe(t-.62)
+      const on=ease(0,3.5,t),now=breathe(t),later=breathe(t-.20),last1=breathe(t-.62)
       gl.uniform2f(r.breath,now*scene.breath,later*scene.breath)
-      gl.uniform4f(r.head,scene.nod*(later+.35*Math.sin(t*.61)*on),.17*twitch(t,seed%97+.7,13.7),.17*twitch(t,seed%89+2.1,10.3),scene.hair*((last1-now)*.9+.35*Math.sin(t*.83)*on))
-      const swayA=scene.tail.sway*on*(Math.sin(t*.74)*.8+Math.sin(t*1.93+1.1)*.2),swayB=scene.tail.sway*1.5*on*(Math.sin(t*.74-.9)*.8+Math.sin(t*1.93)*.25)
-      gl.uniform2f(r.tail,swayA,swayB);gl.uniform1f(r.blink,blinks(t,seed%83))
+      gl.uniform4f(r.head,scene.nod*(breathe(t-.45)+.45*Math.sin(t*.61)*on),.27*twitch(t,seed%97+.7,9.7),.27*twitch(t,seed%89+2.1,7.3),scene.hair*((last1-now)*.9+.35*Math.sin(t*.83)*on))
+      const swayA=scene.tail.sway*on*(Math.sin(t*1.12)*.82+Math.sin(t*1.93+1.1)*.18),swayB=scene.tail.sway*1.5*on*(Math.sin(t*1.12-1.0)*.8+Math.sin(t*1.93-.3)*.22)
+      gl.uniform2f(r.tail,swayA,swayB);
+      eyes.at(t);gl.uniform1f(r.blink,eyes.shut);gl.uniform1f(r.look,eyes.look)
       gl.drawArrays(gl.TRIANGLE_STRIP,0,4)
       if(stars){
         const s=stars.at
@@ -207,7 +197,8 @@ export async function createScene(canvas:HTMLCanvasElement,{scene:name,assetBase
       const sized=new ResizeObserver(()=>{left=0;right=1;resize();watch.unobserve(canvas);watch.observe(canvas)});sized.observe(canvas);drop.push(()=>sized.disconnect())
       document.addEventListener('visibilitychange',wake);drop.push(()=>document.removeEventListener('visibilitychange',wake))
     }
-    drop.push(()=>{canvas.width=canvas.height=1})
+    // Gives its memory back at once: every page change makes a new canvas.
+    drop.push(()=>{canvas.width=canvas.height=1;gl.getExtension('WEBGL_lose_context')?.loseContext()})
     measure();draw(0)
     if(gl.isContextLost()||gl.getError())throw new Error('WebGL failed')
     return {
