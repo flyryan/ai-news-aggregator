@@ -1,0 +1,11 @@
+# The model that makes hero images. Tracked, so the daily workflow, the admin
+# panel's drafts and scripts/regenerate_hero.py all use the same one. No keys
+# in here: api_key names the environment variable that holds it.
+#
+# The workflow takes only model and display_name from this file; the provider
+# and key come from its PIPELINE_PROVIDERS_YAML secret. The repository variables
+# PIPELINE_IMAGE_MODEL_PIN and PIPELINE_IMAGE_DISPLAY_NAME override them there.
+mode: openrouter
+api_key: ${OPENROUTER_API_KEY}
+model: google/gemini-nano-banana-3
+display_name: Nano Banana 3

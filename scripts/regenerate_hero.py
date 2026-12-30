@@ -24,6 +24,9 @@ Configuration:
       api_key: ${GOOGLE_API_KEY}  # or your image API key
       model: gemini-3-pro-image-preview  # optional, default model
 
+    With mode: openrouter the model comes from config/hero_image.yaml, which
+    the daily workflow and the admin panel also use.
+
     See config/providers.example.yaml for full examples.
 """
 
@@ -46,6 +49,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from generators.hero_generator import HeroGenerator
+from generators.hero_settings import apply_to
 
 logging.basicConfig(
     level=logging.INFO,
@@ -108,7 +112,7 @@ def load_image_config():
         )
         sys.exit(1)
 
-    return provider_config.image
+    return apply_to(provider_config.image)
 
 
 def initialize_generator() -> HeroGenerator:

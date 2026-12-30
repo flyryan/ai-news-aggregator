@@ -93,12 +93,12 @@ jobs:
       # is the correct default; verify against /v1/models before changing it.
       PIPELINE_IMAGE_MODEL: ${{ vars.PIPELINE_IMAGE_MODEL || 'gemini-3-pro-image' }}
       # Hero image model pin (applied AFTER the provider secret writes
-      # providers.yaml -- see "Pin the hero image model" step). Set repo
-      # variable PIPELINE_IMAGE_MODEL_PIN to override, or to "off" to disable
-      # pinning and let the secret's image block win. (Empty does NOT disable:
-      # "||" falls through to the default on empty.)
-      PIPELINE_IMAGE_MODEL_PIN: ${{ vars.PIPELINE_IMAGE_MODEL_PIN || 'google/gemini-nano-banana-3' }}
-      PIPELINE_IMAGE_DISPLAY_NAME: ${{ vars.PIPELINE_IMAGE_DISPLAY_NAME || 'Nano Banana 3' }}
+      # providers.yaml -- see "Pin the hero image model" step). The model is in
+      # config/hero_image.yaml. Set repo variable PIPELINE_IMAGE_MODEL_PIN to
+      # override it, or to "off" to disable pinning and let the secret's image
+      # block win. (Empty does NOT disable: it means the file's value.)
+      PIPELINE_IMAGE_MODEL_PIN: ${{ vars.PIPELINE_IMAGE_MODEL_PIN }}
+      PIPELINE_IMAGE_DISPLAY_NAME: ${{ vars.PIPELINE_IMAGE_DISPLAY_NAME }}
       LLM_TRUST_ENV_PROXY: ${{ vars.LLM_TRUST_ENV_PROXY || 'false' }}
       LLM_TIMEOUT_SECONDS: ${{ vars.LLM_TIMEOUT_SECONDS || '240' }}
       # Paid-model defaults: 16 in flight, paced at 60 requests/minute.
@@ -430,7 +430,8 @@ jobs:
           from pathlib import Path
           import yaml
 
-          # The hero image model is pinned here -- NOT in the provider secret --
+          # The hero image model is pinned from config/hero_image.yaml, which the
+          # admin panel's hero drafts read too -- NOT from the provider secret --
           # so the switch survives PIPELINE_PROVIDERS_YAML rewriting
           # config/providers.yaml wholesale on every run. Mirrors the LLM
           # override pattern: model + display_name move together, because
@@ -441,14 +442,14 @@ jobs:
           #
           # google/gemini-nano-banana-3 went live on OpenRouter 2026-12-08
           # (~$0.07/image vs ~$0.149 for gemini-3-pro-image; verified with 8
-          # side-by-side heroes, Dec 1-8). To roll back: set repo variable
-          # PIPELINE_IMAGE_MODEL_PIN to "off" (disables pinning; the secret's
-          # image block wins again) or to google/gemini-3-pro-image plus
-          # PIPELINE_IMAGE_DISPLAY_NAME=Gemini 3 Pro Image. NOTE: an EMPTY
-          # variable does not disable the pin -- GitHub Actions "||" falls
-          # through to the workflow default on empty.
-          IMAGE_MODEL = os.environ.get("PIPELINE_IMAGE_MODEL_PIN", "google/gemini-nano-banana-3").strip()
-          IMAGE_DISPLAY_NAME = os.environ.get("PIPELINE_IMAGE_DISPLAY_NAME", "Nano Banana 3").strip()
+          # side-by-side heroes, Dec 1-8). To roll back: change the file, or
+          # set repo variable PIPELINE_IMAGE_MODEL_PIN to "off" (disables
+          # pinning; the secret's image block wins again) or to
+          # google/gemini-3-pro-image plus PIPELINE_IMAGE_DISPLAY_NAME=Gemini 3
+          # Pro Image. NOTE: an EMPTY variable does not disable the pin.
+          settings = yaml.safe_load(Path("config/hero_image.yaml").read_text())
+          IMAGE_MODEL = os.environ.get("PIPELINE_IMAGE_MODEL_PIN", "").strip() or settings["model"]
+          IMAGE_DISPLAY_NAME = os.environ.get("PIPELINE_IMAGE_DISPLAY_NAME", "").strip() or settings["display_name"]
 
           if not IMAGE_MODEL or IMAGE_MODEL.lower() in ("off", "none", "disabled"):
               print("Image pin disabled; leaving provider config untouched.")
