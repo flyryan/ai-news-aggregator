@@ -59,3 +59,52 @@ Once set, every `git commit` is signed automatically — no per-commit flag. CI
 signs via the `PIPELINE_SIGNING_KEY` secret in the daily-pipeline workflow. If
 an unsigned commit ever reaches the tip of `main`, the deploy aborts (visible in
 `logs/deploy.log`) rather than shipping it.
+
+# Admin panel service
+
+The panel at `admin.aatf.ai` is a service on the host (`aatf-admin.service`, port 8200, loopback only). It runs from its own copy of the code, not from the checkout.
+
+## Provision or change the host setup
+
+```bash
+# on the host
+cd /home/ubuntu/ai-news-aggregator && sudo deploy/setup_admin_service.sh
+```
+
+It is safe to run again. It installs the user, folders, `sudo` rule and units, and then updates the service as described below. Run it after a change to `deploy/units/`, `deploy/aatf-admin-trigger` or `deploy/aatf-admin.sudoers`.
+
+## Update the service
+
+```bash
+# on the host; the panel's admin-redeploy action starts the same unit
+sudo systemctl start aatf-admin-redeploy && echo updated
+journalctl -u aatf-admin-redeploy -n 20 --no-pager -o cat
+```
+
+`deploy/update_admin_service.sh` builds the new version in `/opt/aatf-admin/releases/<time>-<random>/` with its own virtualenv, imports it, and starts it on port 8201 with the real settings and an empty state folder. It must answer, and it must refuse a request that has no Access token. Only then does the link `/opt/aatf-admin/current` move to it and the service restart. If the new version fails before that, the running one is not touched. If it fails after the restart, the earlier version and its unit file are put back. In both cases the unit reports failure.
+
+The running version and the one before it are kept. To go back:
+
+```bash
+sudo deploy/update_admin_service.sh --rollback
+```
+
+A rollback does not change the panel's database or the other units. If the earlier version does not work either, the one that was running is started again.
+
+Before the first update of this kind, the service ran straight from `/opt/aatf-admin`. Those files (`admin_service/`, `scripts/` and `venv/` directly in that folder) stay as the version to go back to, and can be deleted after the second successful update.
+
+## Set a key
+
+Keys are in `/etc/aatf-admin/admin.env` (the panel) and `/etc/aatf-admin/hero.env` (hero images). From your own machine, with `AWS_HOST` set to the host's address:
+
+```bash
+ssh -t ubuntu@"$AWS_HOST" sudo /home/ubuntu/ai-news-aggregator/deploy/set_admin_key.py SOCIALDATA_API_KEY
+```
+
+Paste the value when it asks, and press Enter. Nothing appears while you paste. The value does not reach the screen, the shell history or a process list. The file keeps its owner and mode, and the admin service is restarted and checked.
+
+Add `hero` to write to `hero.env` instead, or `admin hero` for both files:
+
+```bash
+ssh -t ubuntu@"$AWS_HOST" sudo /home/ubuntu/ai-news-aggregator/deploy/set_admin_key.py OPENROUTER_API_KEY admin hero
+```

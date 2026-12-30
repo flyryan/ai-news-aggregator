@@ -94,7 +94,15 @@ or `~/.config/aatf/rebuild-webhook-secret`), which starts the same
 `aatf-rebuild-web.service` the panel uses: build → swap on success → verify
 `/data/index.json` serves → refresh the admin bundle, all under the shared privileged
 lock. Host provisioning is `sudo deploy/setup_admin_service.sh` (idempotent; installs
-the wrapper, sudoers, units, ACLs, and env placeholders).
+the wrapper, sudoers, units, ACLs, and env placeholders, then updates the service).
+
+**Updating the admin service:** a rebuild updates the panel's page, not the service.
+`deploy/update_admin_service.sh` does that (the panel's `admin-redeploy` action and the
+setup script both run it). It builds each version in its own folder under
+`/opt/aatf-admin/releases`, checks it on port 8201, and only then moves
+`/opt/aatf-admin/current` to it; `--rollback` returns to the version before. Never copy
+files or install packages into the running version. Set keys with
+`deploy/set_admin_key.py`. See `deploy/README.md`.
 
 ### Web-Only Host Deployment
 
