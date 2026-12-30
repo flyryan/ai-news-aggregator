@@ -54,8 +54,7 @@ CREATE TABLE IF NOT EXISTS balance_history (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     ts          TEXT NOT NULL,
     vendor      TEXT NOT NULL,
-    balance     INTEGER NOT NULL,
-    balance_usd REAL
+    balance     REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS balance_vendor_ts ON balance_history(vendor, ts DESC);
 
@@ -178,19 +177,17 @@ class AdminStore:
 
     # --- balances ---------------------------------------------------------
 
-    def record_balance(
-        self, vendor: str, balance: float, balance_usd: float | None = None
-    ) -> None:
+    def record_balance(self, vendor: str, balance: float, when: datetime | None = None) -> None:
+        ts = when.astimezone(timezone.utc).isoformat(timespec="seconds") if when else _now()
         self._write(
-            "INSERT INTO balance_history (ts, vendor, balance, balance_usd)"
-            " VALUES (?, ?, ?, ?)",
-            (_now(), vendor, balance, balance_usd),
+            "INSERT INTO balance_history (ts, vendor, balance) VALUES (?, ?, ?)",
+            (ts, vendor, balance),
         )
 
     def balance_history(self, vendor: str, limit: int = 90) -> list[dict[str, Any]]:
         rows = self._read(
-            "SELECT ts, balance, balance_usd FROM balance_history"
-            " WHERE vendor = ? ORDER BY ts DESC LIMIT ?",
+            "SELECT ts, balance FROM balance_history"
+            " WHERE vendor = ? ORDER BY ts DESC, id DESC LIMIT ?",
             (vendor, limit),
         )
         return [dict(row) for row in rows]

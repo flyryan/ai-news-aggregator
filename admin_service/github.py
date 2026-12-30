@@ -112,6 +112,7 @@ class GitHubClient:
                 "html_url": job.get("html_url"),
                 "steps": [
                     {
+                        "number": step.get("number"),
                         "name": step.get("name"),
                         "status": step.get("status"),
                         "conclusion": step.get("conclusion"),

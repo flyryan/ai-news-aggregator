@@ -19,7 +19,6 @@ import requests
 import yaml
 
 from admin_service import balances
-from admin_service.store import AdminStore
 from scripts import socialdata_balance_health as health
 from scripts import source_egress
 
@@ -113,26 +112,7 @@ class WorkflowTests(unittest.TestCase):
 
 
 class AdminBalanceTests(unittest.TestCase):
-    def setUp(self):
-        temp = self.enterContext(TemporaryDirectory())
-        self.store = AdminStore(Path(temp) / 'admin.sqlite3')
-        self.addCleanup(self.store._conn.close)
-
-    def row(self, balance):
-        with patch.object(requests.adapters.HTTPAdapter, 'send',
-                          return_value=response(body={'balance_usd': balance})):
-            rows = balances.fetch_balances(self.store, socialdata_key='test')
-        self.assertEqual([r['vendor'] for r in rows], ['scrapecreators', 'socialdata'])
-        return rows[1]
-
-    def test_panel_shows_dollars_and_keeps_cents_in_history(self):
-        row = self.row(7.1316)
-        self.assertEqual((row['balance'], row['unit'], row['urgent']), (7.13, 'USD', False))
-        self.assertEqual(row['history'][-1]['balance'], 7.13)
-
-    def test_panel_is_urgent_below_two_dollars(self):
-        self.assertTrue(self.row(1.99)['urgent'])
-        self.assertFalse(self.row(2)['urgent'])
+    """What the panel shows is in admin_balances_test."""
 
     def test_panel_and_alert_use_the_same_threshold(self):
         self.assertEqual(balances.LOW_BALANCE_USD, health.LOW_BALANCE_USD)
@@ -148,16 +128,9 @@ class AdminBalanceTests(unittest.TestCase):
             for name in names:
                 (Path(app) / name).parent.mkdir(exist_ok=True)
                 shutil.copy(ROOT / name, Path(app) / name)
-            result = subprocess.run([sys.executable, '-c', 'import admin_service.balances'],
+            result = subprocess.run([sys.executable, '-c', 'import admin_service.balances, admin_service.reports'],
                                     cwd=app, env={}, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr[-400:])
-
-    def test_top_ups_make_a_runway_meaningless(self):
-        self.store._conn.execute(
-            "INSERT INTO balance_history (ts, vendor, balance) VALUES ('2026-12-01T00:00:00+00:00', 'socialdata', 9)")
-        row = self.row(5)
-        self.assertEqual((row['burn_per_day'], row['days_remaining']), (None, None))
-        self.assertFalse(row['urgent'])
 
 
 if __name__ == '__main__':

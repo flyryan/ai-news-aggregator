@@ -29,18 +29,19 @@ from fastapi.responses import (
 )
 from pydantic import BaseModel
 
-from datetime import datetime
-from zoneinfo import ZoneInfo
+from datetime import date as Date, datetime
 
 from .actions import ACTIONS, ActionError, ActionRunner
 from .auth import CF_JWT_HEADER, AccessVerifier, AuthError, NotAuthorized, Principal
-from .balances import fetch_balances
+from .balances import Balances
 from .config import AdminSettings
-from .dashboard import cost_series, health_series, latest_report, source_day_detail
+from .dashboard import cost_series, latest_report
 from .github import GitHubClient, GitHubError
 from .heroes import HeroDrafts, HeroError
 from .preview import PreviewError, PreviewManager
+from .reports import EASTERN, SOURCES, Reports
 from .store import AdminStore
+from .today import attention, did_real_work, run_seconds, run_state, unchecked
 
 logger = logging.getLogger("admin_service")
 
@@ -86,6 +87,8 @@ def create_app(
     previews = PreviewManager(settings, store)
     heroes = HeroDrafts(settings, store, runner)
     github = GitHubClient(settings.github_repo, settings.github_token)
+    reports = Reports(settings.repo_dir)
+    balances = Balances(store, settings.repo_dir)
 
     def _reap_previews() -> None:
         # The previous admin service left 2.4 GB of orphaned worktrees behind;
@@ -107,11 +110,20 @@ def create_app(
                 await asyncio.sleep(24 * 3600)
                 _reap_previews()
 
-        task = asyncio.create_task(daily())
+        async def hourly() -> None:
+            while True:
+                try:
+                    await asyncio.to_thread(balances.sample)
+                except Exception:  # noqa: BLE001 - nor must a balance
+                    logger.exception("the balances could not be sampled")
+                await asyncio.sleep(3600)
+
+        tasks = [asyncio.create_task(daily()), asyncio.create_task(hourly())]
         try:
             yield
         finally:
-            task.cancel()
+            for task in tasks:
+                task.cancel()
 
     app = FastAPI(
         title="AATF admin",
@@ -206,45 +218,86 @@ def create_app(
         limit = max(1, min(limit, 500))
         return {"actions": store.recent_actions(limit)}
 
-    # --- dashboard ----------------------------------------------------------
+    # --- Today, Days and Sources ----------------------------------------------
+
+    def _checked_date(value: str) -> str:
+        """Dates become paths, so only a real YYYY-MM-DD gets through."""
+        try:
+            if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+                return Date.fromisoformat(value).isoformat()
+        except ValueError:
+            pass
+        raise HTTPException(status_code=400, detail="Invalid date.")
+
+    @app.get("/api/today")
+    def today_screen(principal: Principal = Depends(require_principal)) -> dict:
+        now = datetime.now(EASTERN)
+        latest = reports.latest()
+        date = latest[0]["date"] if latest else None
+        rows = balances.rows(now)
+        recent = reports.days(now.date().isoformat(), before=date, limit=5) if date else {"days": []}
+        return {
+            "today": now.date().isoformat(),
+            "day": reports.day(date) if date else None,
+            "attention": attention(reports, rows, now),
+            "unchecked": unchecked(rows),
+            "balances": rows,
+            "recent": recent["days"],
+        }
+
+    @app.get("/api/run")
+    def daily_run(principal: Principal = Depends(require_principal)) -> dict:
+        return run_state(github, reports, datetime.now(EASTERN))
+
+    @app.get("/api/balances")
+    def read_balances(principal: Principal = Depends(require_principal)) -> dict:
+        balances.read()
+        return {"balances": balances.rows()}
+
+    @app.get("/api/days")
+    def list_days(
+        before: str | None = None,
+        limit: int = 30,
+        problems: bool = False,
+        principal: Principal = Depends(require_principal),
+    ) -> dict:
+        return reports.days(
+            datetime.now(EASTERN).date().isoformat(),
+            before=_checked_date(before) if before else None,
+            limit=max(1, min(limit, 100)), problems=problems)
+
+    @app.get("/api/days/{date}")
+    def one_day(date: str, principal: Principal = Depends(require_principal)) -> dict:
+        day = reports.day(_checked_date(date))
+        if day is None:
+            raise HTTPException(status_code=404, detail="There is no report for this date.")
+        return day
+
+    @app.get("/api/sources")
+    def source_grid(days: int = 30, principal: Principal = Depends(require_principal)) -> dict:
+        if days not in (30, 90, 180):
+            raise HTTPException(status_code=400, detail="Choose 30, 90 or 180 days.")
+        return reports.grid(days)
+
+    @app.get("/api/sources/{source}/{date}")
+    def source_day(
+        source: str, date: str, principal: Principal = Depends(require_principal)
+    ) -> dict:
+        if source not in SOURCES:
+            raise HTTPException(status_code=400, detail="Unknown source.")
+        return reports.source_day(source, _checked_date(date))
+
+    # --- the earlier page: runs and cost --------------------------------------
 
     @app.get("/api/dashboard/latest")
     def dashboard_latest(principal: Principal = Depends(require_principal)) -> dict:
         return {"latest": latest_report(settings.repo_dir / "web")}
-
-    @app.get("/api/dashboard/health")
-    def dashboard_health(
-        days: int = 90, principal: Principal = Depends(require_principal)
-    ) -> dict:
-        return health_series(settings.repo_dir / "web", days=max(7, min(days, 365)))
-
-    @app.get("/api/dashboard/source-day")
-    def dashboard_source_day(
-        source: str, date: str, principal: Principal = Depends(require_principal)
-    ) -> dict:
-        # `source` and `date` are used to build filenames, so validate their
-        # shape rather than trusting them into a path join.
-        if not re.fullmatch(r"[a-z_]{1,32}", source):
-            raise HTTPException(status_code=400, detail="Invalid source.")
-        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
-            raise HTTPException(status_code=400, detail="Invalid date.")
-        return source_day_detail(settings.repo_dir / "web", source, date)
 
     @app.get("/api/dashboard/cost")
     def dashboard_cost(
         days: int = 90, principal: Principal = Depends(require_principal)
     ) -> dict:
         return {"runs": cost_series(settings.repo_dir / "web", days=max(7, min(days, 400)))}
-
-    @app.get("/api/dashboard/balances")
-    def dashboard_balances(principal: Principal = Depends(require_principal)) -> dict:
-        return {
-            "balances": fetch_balances(
-                store,
-                scrapecreators_key=os.environ.get("SCRAPECREATORS_API_KEY", ""),
-                socialdata_key=os.environ.get("SOCIALDATA_API_KEY", ""),
-            )
-        }
 
     @app.get("/api/dashboard/runs")
     def dashboard_runs(
@@ -261,23 +314,18 @@ def create_app(
         # the report date (backfill dispatches with an explicit target_date are
         # the rare exception, and for those `published` simply reflects the
         # nominal date).
-        eastern = ZoneInfo("America/New_York")
         web_dir = settings.repo_dir / "web"
         costs = {row["date"]: row["cost_usd"] for row in cost_series(web_dir, days=120)}
 
         for run in runs:
-            duration = 0
             report_date = None
             if run.get("created_at"):
                 try:
                     started = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
-                    report_date = started.astimezone(eastern).strftime("%Y-%m-%d")
-                    if run.get("updated_at"):
-                        ended = datetime.fromisoformat(run["updated_at"].replace("Z", "+00:00"))
-                        duration = int((ended - started).total_seconds())
+                    report_date = started.astimezone(EASTERN).strftime("%Y-%m-%d")
                 except ValueError:
-                    duration = 0
-            run["duration_seconds"] = duration
+                    pass
+            run["duration_seconds"] = run_seconds(run)
             run["report_date"] = report_date
             run["published"] = bool(
                 report_date and (web_dir / "data" / report_date / "summary.json").is_file()
@@ -287,7 +335,7 @@ def create_app(
             # Counting them halves the apparent success rate and wrecks duration
             # averages, so mark them rather than filtering silently -- a hidden
             # filter is its own kind of distortion.
-            run["did_real_work"] = duration >= 120
+            run["did_real_work"] = did_real_work(run)
 
         return {"runs": runs}
 

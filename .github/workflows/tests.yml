@@ -181,6 +181,14 @@ jobs:
         run: python3 -m unittest tests.admin_api_test -v
       - name: Hero drafts are reviewed before they are published
         run: python3 -m unittest tests.hero_api_test -v
+      # The first 2026-12-29 and 12-30 reports had no Twitter, and the pipeline's
+      # own status reads "success" on most days when a source brought nothing.
+      - name: The panel says which source failed, was low, or had an expected gap
+        run: python3 -m unittest tests.admin_reports_test -v
+      - name: An unread balance is unknown, never zero or fine
+        run: python3 -m unittest tests.admin_balances_test -v
+      - name: Today lists what needs attention and what could not be checked
+        run: python3 -m unittest tests.admin_today_test -v
       - name: An update that does not work never replaces the running panel
         run: python3 -m unittest tests.admin_update_test -v
       - name: Setting a key on the host never shows it
