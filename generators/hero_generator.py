@@ -322,30 +322,7 @@ Create a scene that represents these stories. You must include Topic 1 (the top 
             # Return relative URL path for web serving
             relative_url = f"/data/{date}/hero.webp"
 
-            # Token accounting, when the provider reported it. Priced separately from
-            # LLM calls because an image response bills three token classes at three
-            # different rates -- see agents.cost_tracker.price_image_usage.
-            cost = price_image_usage(response.usage)
-            if cost:
-                logger.info(
-                    f"Hero image cost: ${cost.total_cost:.4f} "
-                    f"({cost.image_tokens} image + {cost.text_tokens} thinking "
-                    f"+ {cost.input_tokens} input tokens)"
-                )
-
-            result = {
-                "path": relative_url,
-                "prompt": instructions,
-            }
-            if cost:
-                result["usage"] = {
-                    "input_tokens": cost.input_tokens,
-                    "image_tokens": cost.image_tokens,
-                    "text_tokens": cost.text_tokens,
-                    "cost_usd": round(cost.total_cost, 6),
-                    "model": response.model,
-                }
-            return result
+            return self._result(relative_url, instructions, response)
 
         except RuntimeError as e:
             # ImageClient raises RuntimeError for API errors
@@ -354,6 +331,32 @@ Create a scene that represents these stories. You must include Topic 1 (the top 
         except Exception as e:
             logger.error(f"Hero image generation failed unexpectedly: {e}")
             return None
+
+    @staticmethod
+    def _result(relative_url: str, instructions: str, response: Any) -> Dict[str, Any]:
+        """What generate() and edit() return: path, prompt and, if known, usage."""
+        result = {
+            "path": relative_url,
+            "prompt": instructions,
+        }
+        # Token accounting, when the provider reported it. Priced separately from
+        # LLM calls because an image response bills three token classes at three
+        # different rates -- see agents.cost_tracker.price_image_usage.
+        cost = price_image_usage(response.usage)
+        if cost:
+            logger.info(
+                f"Hero image cost: ${cost.total_cost:.4f} "
+                f"({cost.image_tokens} image + {cost.text_tokens} thinking "
+                f"+ {cost.input_tokens} input tokens)"
+            )
+            result["usage"] = {
+                "input_tokens": cost.input_tokens,
+                "image_tokens": cost.image_tokens,
+                "text_tokens": cost.text_tokens,
+                "cost_usd": round(cost.total_cost, 6),
+                "model": response.model,
+            }
+        return result
 
     def generate_sync(
         self,
@@ -449,10 +452,7 @@ IMPORTANT:
 
             logger.info(f"Hero image edited and optimized: {webp_path}")
 
-            return {
-                "path": relative_url,
-                "prompt": instructions
-            }
+            return self._result(relative_url, instructions, response)
 
         except RuntimeError as e:
             logger.error(f"Hero image edit failed: {e}")
