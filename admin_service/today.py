@@ -122,7 +122,7 @@ def attention(
             whose = f"{name[0].upper()}{name[1:]}'s" if name[0].islower() else f"The {name}"
             found.append((_NO_REPORT, _entry(
                 f"{whose} report failed its check", " ".join(day["invalid"]), "bad",
-                _link("See the page", f"/?date={day['date']}", external=True))))
+                _link("See the page", day["page_url"], external=True))))
         rank = {"failed": _FAILED, "low": _LOW, "cut_short": _CUT_SHORT, "unknown": _UNKNOWN}
         found += [
             (rank[source["status"]], _source_entry(source, day["date"], name, social))

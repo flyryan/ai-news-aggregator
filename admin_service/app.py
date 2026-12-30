@@ -87,7 +87,7 @@ def create_app(
     previews = PreviewManager(settings, store)
     heroes = HeroDrafts(settings, store, runner)
     github = GitHubClient(settings.github_repo, settings.github_token)
-    reports = Reports(settings.repo_dir)
+    reports = Reports(settings.repo_dir, settings.public_site_url)
     balances = Balances(store, settings.repo_dir)
 
     def _reap_previews() -> None:

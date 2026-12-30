@@ -69,8 +69,16 @@ never written into the host env file, and a guard test fails if it is set while 
 runs.
 
 Actions will not work locally: they start systemd units that exist only on the host.
-Everything else — health, cost, balances, runs, previews — works from committed data plus
-the GitHub API.
+Everything else works from committed data plus the GitHub API. Balances show "Not
+connected" unless the vendor keys are set.
+
+**Screens:** `/admin` is Today, `/admin/days` the list (`?date=` one day), `/admin/sources`
+the grid, `/admin/hero` the hero editor. `/admin/tools` holds the earlier page's Runs, Cost,
+Preview and Actions. `admin_service/reports.py` judges each day from its published
+`summary.json`, `today.py` decides what needs attention, and `balances.py` reads the vendors
+(once per Eastern day by itself, and when Today is opened). They load the anomaly detector,
+the arXiv calendar and the credit reserve rule from the checkout, so the panel and the
+alerts use the same limits. What could not be read is shown as unknown, never as zero or good.
 
 **Serving model (host):** the admin service serves the same built SPA bundle as the
 public site, exported out of the web Docker image by `deploy/export_web_bundle.sh` into

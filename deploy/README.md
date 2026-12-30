@@ -114,3 +114,5 @@ Add `hero` to write to `hero.env` instead, or `admin hero` for both files:
 ```bash
 ssh -t ubuntu@"$AWS_HOST" sudo /home/ubuntu/ai-news-aggregator/deploy/set_admin_key.py OPENROUTER_API_KEY admin hero
 ```
+
+In `admin.env`, `SOCIALDATA_API_KEY`, `SCRAPECREATORS_API_KEY` and `OPENROUTER_API_KEY` let the panel read the balances. Without a key, that balance says "Not connected". With `PIPELINE_ALERT_TOKEN` there too, the panel sends one alert a day while the OpenRouter balance is low or empty.

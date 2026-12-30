@@ -158,8 +158,9 @@ def _invalid(failures: list[str]) -> list[str]:
 class Reports:
     """The published days. Files are read again only when they change."""
 
-    def __init__(self, repo_dir: Path) -> None:
+    def __init__(self, repo_dir: Path, site_url: str = "") -> None:
         self._repo = Path(repo_dir)
+        self._site = site_url  # the public site, for links to its pages
         self._data = self._repo / "web" / "data"
         self._lock = threading.Lock()
         self._files: dict[Path, tuple[tuple[int, int], Any]] = {}
@@ -339,6 +340,7 @@ class Reports:
             "invalid": known["invalid"],
             "published_at": known["published_at"], "items": known["items"],
             "hero_url": known["hero_url"] if (self._data / date / "hero.webp").is_file() else None,
+            "page_url": f"{self._site}/?date={date}",
             "categories": categories, "sources": sources,
         }
 
@@ -381,7 +383,7 @@ class Reports:
         return {
             **{key: value for key, value in day.items() if key != "sources"},
             "cost_usd": self._cost(date),
-            "replay_url": f"/replay?date={date}" if replay else None,
+            "replay_url": f"{self._site}/replay?date={date}" if replay else None,
         }
 
     def days(

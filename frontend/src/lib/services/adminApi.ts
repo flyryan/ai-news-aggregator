@@ -5,13 +5,17 @@ import type {
 	AuditEntry,
 	Balance,
 	CostRun,
-	HealthSeries,
+	DayList,
 	HeroPage,
 	Job,
 	LatestReport,
 	PreviewJob,
+	ReportDay,
 	RunJob,
-	SourceDayDetail,
+	RunState,
+	SourceDay,
+	SourceGrid,
+	TodayScreen,
 	WorkflowRun
 } from '$lib/types/admin';
 
@@ -56,15 +60,25 @@ async function request<T>(path: string, method = 'GET', body?: unknown): Promise
 const get = <T>(path: string) => request<T>(path);
 const post = <T>(path: string, body?: unknown) => request<T>(path, 'POST', body);
 
-export const getLatest = () => get<{ latest: LatestReport | null }>('/api/dashboard/latest');
-export const getHealth = (days = 90) => get<HealthSeries>(`/api/dashboard/health?days=${days}`);
-export const getCost = (days = 90) => get<{ runs: CostRun[] }>(`/api/dashboard/cost?days=${days}`);
-export const getSourceDay = (source: string, date: string) =>
-	get<SourceDayDetail>(
-		`/api/dashboard/source-day?source=${encodeURIComponent(source)}&date=${encodeURIComponent(date)}`
-	);
+export const getToday = () => get<TodayScreen>('/api/today');
+export const getRunState = () => get<RunState>('/api/run');
 
-export const getBalances = () => get<{ balances: Balance[] }>('/api/dashboard/balances');
+/** Asks the vendors now. Today shows the stored readings. */
+export const readBalances = () => get<{ balances: Balance[] }>('/api/balances');
+
+export function getDays(problems: boolean, before?: string): Promise<DayList> {
+	const params = new URLSearchParams({ problems: String(problems) });
+	if (before) params.set('before', before);
+	return get<DayList>(`/api/days?${params}`);
+}
+
+export const getDay = (date: string) => get<ReportDay>(`/api/days/${encodeURIComponent(date)}`);
+export const getSources = (days: number) => get<SourceGrid>(`/api/sources?days=${days}`);
+export const getSourceDay = (source: string, date: string) =>
+	get<SourceDay>(`/api/sources/${encodeURIComponent(source)}/${encodeURIComponent(date)}`);
+
+export const getLatest = () => get<{ latest: LatestReport | null }>('/api/dashboard/latest');
+export const getCost = (days = 90) => get<{ runs: CostRun[] }>(`/api/dashboard/cost?days=${days}`);
 export const getRuns = (limit = 30) =>
 	get<{ runs: WorkflowRun[]; error?: string }>(`/api/dashboard/runs?limit=${limit}`);
 export const getRunJobs = (runId: number) =>

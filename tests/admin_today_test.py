@@ -248,6 +248,7 @@ class ApiTest(AdminApiCase):
         day = self.get("/api/days/2026-12-30").json()
         self.assertEqual("bad", day["level"])
         self.assertNotIn("sources", day)
+        self.assertEqual("https://news.aatf.ai/?date=2026-12-30", day["page_url"])
         self.assertEqual(404, self.get("/api/days/2026-12-01").status_code)
 
     def test_sources(self):

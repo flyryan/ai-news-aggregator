@@ -10,10 +10,13 @@
 	let { children }: { children: Snippet } = $props();
 
 	const screens = [
-		{ href: '/admin', label: 'Overview' },
-		{ href: '/admin/hero', label: 'Hero' }
+		{ href: '/admin', label: 'Today' },
+		{ href: '/admin/days', label: 'Days' },
+		{ href: '/admin/sources', label: 'Sources' }
 	];
-	const current = $derived($page.url.pathname.replace(/\/$/, ''));
+	const path = $derived($page.url.pathname.replace(/\/$/, ''));
+	/** A hero belongs to a day. */
+	const current = $derived(path === '/admin/hero' ? '/admin/days' : path);
 
 	onMount(watchJobs);
 </script>

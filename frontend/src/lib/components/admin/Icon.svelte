@@ -5,9 +5,12 @@
 		spinner: 'M12 3a9 9 0 1 0 9 9',
 		check: 'm5 12.5 4.5 4.5L19 7.5',
 		clock: 'M12 7v5l3 2',
-		warning: 'M12 7v6M12 16.5v.5'
+		warning: 'M12 7v6M12 16.5v.5',
+		ok: 'm8 12.5 2.7 2.7L16 9.5',
+		alert: 'M12 4 2.8 20h18.4zM12 10v4.5M12 17.3v.1',
+		pencil: 'm4 20 1-4L16.5 4.5l3 3L8 19z'
 	};
-	const circled = ['failed', 'clock', 'warning'];
+	const circled = ['failed', 'clock', 'warning', 'ok'];
 </script>
 
 <script lang="ts">

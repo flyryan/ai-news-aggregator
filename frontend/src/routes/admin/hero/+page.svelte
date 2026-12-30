@@ -18,7 +18,7 @@
 		}
 	}
 
-	// Without a date (the Hero link in the header): the newest report.
+	// Without a date: the newest report.
 	$effect(() => {
 		if (!date) openLatest();
 	});

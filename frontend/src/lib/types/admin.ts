@@ -1,19 +1,136 @@
-export interface HealthAnomaly {
-	date: string;
-	source: string;
-	count: number;
-	baseline: number;
-	weekday: string;
-	ratio: number;
-	detail: string;
+export type Tone = 'ok' | 'low' | 'bad' | 'none';
+
+export type SourceStatus = 'ok' | 'expected' | 'cut_short' | 'low' | 'failed' | 'unknown';
+
+/** One source of one report. Counts are null when none was published. */
+export interface SourcePart {
+	name: string;
+	label: string;
+	count: number | null;
+	/** The median of the same weekday. Null with too little history. */
+	usual: number | null;
+	status: SourceStatus;
+	/** What is wrong, in sentences. */
+	reasons: string[];
+	/** What is worth knowing and not wrong. */
+	notes: string[];
+	no_credit: boolean;
 }
 
-export interface HealthSeries {
-	sources: string[];
+export interface CategoryColumn {
+	name: string;
+	label: string;
+	count: number | null;
+	usual: number | null;
+	/** The worst of its parts. */
+	status: SourceStatus;
+	parts: SourcePart[];
+}
+
+export interface ReportDay {
+	date: string;
+	state: 'live';
+	level: 'good' | 'warn' | 'bad';
+	problems: string[];
+	/** Why the report fails the pipeline's own check. */
+	invalid: string[];
+	published_at: string | null;
+	items: number | null;
+	cost_usd: number | null;
+	hero_url: string | null;
+	/** The report on the public site. */
+	page_url: string;
+	replay_url: string | null;
+	categories: CategoryColumn[];
+}
+
+export interface DayRow {
+	date: string;
+	/** "pending": today, still without a report. "none": a date that has none. */
+	state: 'live' | 'pending' | 'none';
+	level: 'good' | 'warn' | 'bad' | 'none';
+	problems: string[];
+	items: number | null;
+	hero_url: string | null;
+	cost_usd: number | null;
+	rerun: boolean;
+	hero_edited: boolean;
+}
+
+export interface DayList {
+	days: DayRow[];
+	more: boolean;
+	/** False when git could not say which days were re-run or edited. */
+	marks_read: boolean;
+}
+
+export interface AttentionItem {
+	title: string;
+	text: string;
+	level: 'warn' | 'bad';
+	links: { label: string; href: string; external: boolean }[];
+}
+
+export interface Balance {
+	vendor: string;
+	label: string;
+	billing_url: string;
+	/** "unjudged": read, but the daily use is not known yet. */
+	state: 'ok' | 'low' | 'empty' | 'unjudged' | 'unknown' | 'not_connected';
+	/** Null unless it is current. `last` holds an older reading. */
+	text: string | null;
+	read_at: string | null;
+	last: { text: string; read_at: string } | null;
+	note: string;
+	days_text: string | null;
+	daily_text: string | null;
+}
+
+export interface TodayScreen {
+	today: string;
+	/** The newest report, which may be an earlier day's. */
+	day: ReportDay | null;
+	attention: AttentionItem[];
+	/** What could not be checked, so its silence means nothing. */
+	unchecked: string[];
+	balances: Balance[];
+	recent: DayRow[];
+}
+
+/** The daily run, as GitHub tells it. */
+export interface RunState {
+	state: 'running' | 'queued' | 'failed' | 'idle' | 'unknown';
+	step: string | null;
+	started_at: string | null;
+	html_url: string | null;
+	typical_seconds: number | null;
+	attention: AttentionItem[];
+	error: string | null;
+}
+
+export type SourceCell = Pick<SourcePart, 'count' | 'usual' | 'status'>;
+
+export interface SourceGrid {
 	dates: string[];
-	/** null means no report published that day — not "collected nothing". */
-	series: Record<string, (number | null)[]>;
-	anomalies: HealthAnomaly[];
+	/** A null cell: no report that day, which is not the same as nothing collected. */
+	sources: { name: string; label: string; cells: (SourceCell | null)[] }[];
+}
+
+export interface SourceDay {
+	source: string;
+	label: string;
+	date: string;
+	published: boolean;
+	count: number | null;
+	count_text: string | null;
+	usual: number | null;
+	status: SourceStatus;
+	reasons: string[];
+	notes: string[];
+	/** Which feeds, subreddits or accounts contributed. The absent ones are the diagnosis. */
+	feeds: { name: string; count: number }[];
+	/** Accounts that could not be read because they are gone or private. */
+	gone: string[];
 }
 
 export interface CostRun {
@@ -27,24 +144,6 @@ export interface CostRun {
 	duration_ms: number;
 	/** false = reconstructed offline; timings are not measurements. */
 	timings_measured: boolean;
-}
-
-export interface BalanceHistoryPoint {
-	ts: string;
-	balance: number;
-	balance_usd: number | null;
-}
-
-export interface Balance {
-	vendor: string;
-	label: string;
-	unit: string;
-	balance: number | null;
-	error: string;
-	history: BalanceHistoryPoint[];
-	burn_per_day: number | null;
-	days_remaining: number | null;
-	urgent: boolean;
 }
 
 export interface WorkflowRun {
@@ -132,31 +231,6 @@ export interface PreviewJob {
 	created_at: string;
 	size_bytes: number;
 	url: string;
-}
-
-export interface SourceFeed {
-	name: string;
-	count: number;
-}
-
-export interface SourceDayDetail {
-	source: string;
-	date: string;
-	published: boolean;
-	count: number | null;
-	status: string | null;
-	error: string | null;
-	display_name: string;
-	baseline: number | null;
-	weekday: string | null;
-	ratio: number | null;
-	anomalous: boolean;
-	/** Which upstream feeds contributed. The absent ones are the diagnosis. */
-	feeds: SourceFeed[];
-	sample_titles: string[];
-	report_url: string | null;
-	replay_url: string | null;
-	note: string | null;
 }
 
 /** What a draft was made from. */
