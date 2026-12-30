@@ -131,6 +131,7 @@ ENVEOF
 fi
 
 systemctl daemon-reload
+"$HERE/install_sync_timer.sh"
 
 # The panel is the built SPA bundle, which exists only inside the web Docker
 # image (the host has no node). Export it now if the image is present; the

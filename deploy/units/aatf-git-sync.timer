@@ -1,0 +1,13 @@
+# Sync the host checkout every night, in case a deploy did not arrive.
+#
+# At the hour of the line in ubuntu's crontab that this replaces, four hours
+# before the daily run.
+[Unit]
+Description=AATF nightly git sync
+
+[Timer]
+OnCalendar=*-*-* 04:00:00 UTC
+Unit=aatf-git-sync.service
+
+[Install]
+WantedBy=timers.target

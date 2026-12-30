@@ -101,6 +101,8 @@ jobs:
       # Real git repositories and a throwaway signing key, no network.
       - name: Publishing a hero changes only the picture that was reviewed
         run: python3 -m unittest tests.publish_hero_test -v
+      - name: The nightly sync timer replaces exactly one crontab line
+        run: python3 -m unittest tests.sync_timer_test -v
       - name: Requests at the same moment do not disturb the panel's records
         run: python3 -m unittest tests.admin_store_test -v
       # Runs the real nginx.conf in docker, which ubuntu-latest has.
