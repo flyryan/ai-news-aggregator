@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 import requests
 
 from admin_service import balances
+from admin_service.store import AdminStore
 from agents.gatherers import reddit_gatherer, social_gatherer, rss_pagination as rss
 from agents.gatherers.arxiv_oai import ArxivOAIHarvester, OAI_BASE_URL
 from agents.gatherers.news_gatherer import NewsGatherer
@@ -198,10 +199,18 @@ class SourceEgressTests(unittest.TestCase):
         self.assertEqual(self.routes(), [None, PROXY])
 
     def test_admin_balances_recover_and_terminal_auth_does_one_attempt(self):
-        for probe, key in [(balances._probe_socialdata, 'balance_usd'),
-                           (balances._probe_scrapecreators, 'creditCount')]:
-            self.send.reset_mock()
-            self.send.side_effect = [response(503), response(body={key: 25}), response(401)]
-            self.assertEqual(probe('test'), (25, ''))
-            self.assertEqual(probe('test'), (None, 'probe returned HTTP 401'))
+        for vendor, key in [('socialdata', 'balance_usd'), ('scrapecreators', 'creditCount')]:
+            with (TemporaryDirectory() as folder,
+                  patch.dict('os.environ', {f'{vendor.upper()}_API_KEY': 'test'}),
+                  patch.object(balances, 'VENDORS',
+                               [v for v in balances.VENDORS if v.name == vendor])):
+                store = AdminStore(Path(folder) / 'admin.sqlite3')
+                service = balances.Balances(store, Path(folder))
+                self.send.reset_mock()
+                self.send.side_effect = [response(503), response(body={key: 25}), response(401)]
+                service.read()
+                self.assertEqual({}, service._failed)
+                service.read()
+                self.assertIn('HTTP 401', service._failed[vendor])
+                self.assertEqual([25], [row['balance'] for row in store.balance_history(vendor)])
             self.assertEqual(self.routes(), [None, PROXY, None])
