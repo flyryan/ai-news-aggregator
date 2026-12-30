@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -79,10 +80,23 @@ class AdminStore:
     def __init__(self, db_path: Path) -> None:
         self._path = Path(db_path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
         self._conn = sqlite3.connect(self._path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
+
+    def _read(self, sql: str, values: tuple = ()) -> list[sqlite3.Row]:
+        """Requests run on several threads and share one connection, which
+        mixes up their statements unless each runs to its end alone."""
+        with self._lock:
+            return self._conn.execute(sql, values).fetchall()
+
+    def _write(self, sql: str, values: tuple) -> sqlite3.Cursor:
+        with self._lock:
+            cursor = self._conn.execute(sql, values)
+            self._conn.commit()
+            return cursor
 
     # --- audit ------------------------------------------------------------
 
@@ -94,18 +108,17 @@ class AdminStore:
         outcome: str,
         detail: str = "",
     ) -> int:
-        cursor = self._conn.execute(
+        cursor = self._write(
             "INSERT INTO audit_log (ts, principal, action, target, outcome, detail)"
             " VALUES (?, ?, ?, ?, ?, ?)",
             (_now(), principal, action, target, outcome, detail),
         )
-        self._conn.commit()
         return int(cursor.lastrowid)
 
     def recent_actions(self, limit: int = 50) -> list[dict[str, Any]]:
-        rows = self._conn.execute(
+        rows = self._read(
             "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)
-        ).fetchall()
+        )
         return [dict(row) for row in rows]
 
     # --- jobs -------------------------------------------------------------
@@ -113,23 +126,21 @@ class AdminStore:
     def start_job(
         self, principal: str, action: str, target: str | None, inputs: dict[str, Any]
     ) -> int:
-        cursor = self._conn.execute(
+        cursor = self._write(
             "INSERT INTO jobs (started_at, principal, action, target, inputs, state)"
             " VALUES (?, ?, ?, ?, ?, 'running')",
             (_now(), principal, action, target, json.dumps(inputs)),
         )
-        self._conn.commit()
         job_id = int(cursor.lastrowid)
         self._journal(job_id)
         return job_id
 
     def finish_job(self, job_id: int, state: str, reason: str = "") -> None:
-        cursor = self._conn.execute(
+        cursor = self._write(
             "UPDATE jobs SET state = ?, reason = ?, finished_at = ?"
             " WHERE id = ? AND state = 'running'",
             (state, reason, _now(), job_id),
         )
-        self._conn.commit()
         if cursor.rowcount:  # two requests can see the same job end
             job = self._journal(job_id)
             self.record_action(job["principal"], job["action"], job["target"], state,
@@ -147,19 +158,19 @@ class AdminStore:
         return {**dict(row), "inputs": json.loads(row["inputs"])}
 
     def job(self, job_id: int) -> dict[str, Any] | None:
-        row = self._conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
-        return self._job(row) if row else None
+        rows = self._read("SELECT * FROM jobs WHERE id = ?", (job_id,))
+        return self._job(rows[0]) if rows else None
 
     def jobs(
         self, *, running: bool = False, action: str | None = None, target: str = "",
         state: str | None = None, limit: int = 1000,
     ) -> list[dict[str, Any]]:
         """Newest first. `target` matches the start of a job's target."""
-        rows = self._conn.execute(
+        rows = self._read(
             "SELECT * FROM jobs WHERE (? IS NULL OR state = ?) AND (? IS NULL OR action = ?)"
             " AND substr(coalesce(target, ''), 1, ?) = ? ORDER BY id DESC LIMIT ?",
             (*["running" if running else state] * 2, action, action, len(target), target, limit),
-        ).fetchall()
+        )
         return [self._job(row) for row in rows]
 
     def last_job(self, action: str, target: str) -> dict[str, Any] | None:
@@ -170,40 +181,38 @@ class AdminStore:
     def record_balance(
         self, vendor: str, balance: float, balance_usd: float | None = None
     ) -> None:
-        self._conn.execute(
+        self._write(
             "INSERT INTO balance_history (ts, vendor, balance, balance_usd)"
             " VALUES (?, ?, ?, ?)",
             (_now(), vendor, balance, balance_usd),
         )
-        self._conn.commit()
 
     def balance_history(self, vendor: str, limit: int = 90) -> list[dict[str, Any]]:
-        rows = self._conn.execute(
+        rows = self._read(
             "SELECT ts, balance, balance_usd FROM balance_history"
             " WHERE vendor = ? ORDER BY ts DESC LIMIT ?",
             (vendor, limit),
-        ).fetchall()
+        )
         return [dict(row) for row in rows]
 
     # --- alert dedup ------------------------------------------------------
 
     def should_alert(self, source: str, fingerprint: str) -> bool:
         """True the first time an incident is seen; False while it persists."""
-        row = self._conn.execute(
+        rows = self._read(
             "SELECT 1 FROM alert_state WHERE source = ? AND fingerprint = ?",
             (source, fingerprint),
-        ).fetchone()
-        return row is None
+        )
+        return not rows
 
     def mark_alerted(self, source: str, fingerprint: str) -> None:
         now = _now()
-        self._conn.execute(
+        self._write(
             "INSERT INTO alert_state (source, fingerprint, first_seen, last_seen)"
             " VALUES (?, ?, ?, ?)"
             " ON CONFLICT(source, fingerprint) DO UPDATE SET last_seen = excluded.last_seen",
             (source, fingerprint, now, now),
         )
-        self._conn.commit()
 
     def close(self) -> None:
         self._conn.close()
