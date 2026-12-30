@@ -9,11 +9,13 @@ items were cut from them.
 """
 
 import json
+import os
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from admin_service.reports import Reports
 
@@ -291,6 +293,24 @@ class HistoryTest(ReportsCase):
                           "2026-02-02": (True, False), "2026-02-01": (False, False)}, self.marks())
         self.commit("Edit hero for 2026-02-04", "2026-02-04")
         self.assertEqual((False, True), self.marks()["2026-02-04"], "a new commit must be noticed")
+
+    def test_a_reviewed_rerun_was_published_when_he_published_it(self):
+        date, made = "2026-02-02", "2026-02-02T03:14:21"
+        self.git("init", "-q")
+
+        def publish(subject, body, when):
+            self.publish(date, generated_at=made, note=subject + body)
+            self.git("add", "-A")
+            with patch.dict(os.environ, GIT_COMMITTER_DATE=when):
+                self.git("commit", "-m", subject, "-m", body)
+            return self.reports.day(date)["published_at"]
+
+        run, panel = f"data: Auto-update {date}", "Published from the admin panel (job 5)."
+        self.assertEqual("2026-02-02T03:14:21-05:00", publish(run, "By the pipeline.", "2026-02-02T03:16:00-05:00"))
+        self.assertEqual("2026-02-02T14:52:00-05:00", publish(run, panel, "2026-02-02T14:52:00-05:00"))
+        self.assertEqual("2026-02-02T14:52:00-05:00", publish(
+            f"Publish hero for {date}", panel, "2026-02-02T15:30:00-05:00"))
+        self.assertEqual("2026-02-02T03:14:21-05:00", publish(run, "By the pipeline.", "2026-02-02T16:00:00-05:00"))
 
     def test_an_unreadable_history_is_said_and_not_shown_as_no_marks(self):
         self.publish("2026-02-02")

@@ -427,9 +427,20 @@ class Reports:
         replay = (self._data / date / "replay-index.json").is_file()
         return {
             **{key: value for key, value in day.items() if key != "sources"},
+            "published_at": self._reviewed_at(date) or day["published_at"],
             "cost_usd": self._cost(date),
             "replay_url": f"{self._site}/replay?date={date}" if replay else None,
         }
+
+    def _reviewed_at(self, date: str) -> str | None:
+        """When a re-run went out after its review, which can be long after it was made."""
+        try:
+            moment, _, body = self._git(
+                "log", "-1", "--format=%cI%n%b", f"--grep=^data: Auto-update {date}", "--",
+                f"web/data/{date}/summary.json").partition("\n")
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return moment if body.startswith("Published from the admin panel") else None
 
     def days(
         self, today: str, *, before: str | None = None, limit: int = 30, problems: bool = False,
