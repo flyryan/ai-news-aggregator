@@ -153,7 +153,7 @@ jobs:
   admin-auth:
     name: Admin panel Access-JWT verification
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     # The admin panel holds a GitHub PAT and can dispatch ~$8-11 pipeline runs.
     # An earlier version of this service authenticated on header PRESENCE, so
     # `curl -H 'cf-access-authenticated-user-email: x'` was a full admin session
@@ -170,6 +170,8 @@ jobs:
         run: python3 -m unittest tests.admin_auth_test -v
       - name: API calls need the panel's header, changes need its Origin
         run: python3 -m unittest tests.admin_api_test -v
+      - name: Setting a key on the host never shows it
+        run: python3 -m unittest tests.admin_key_test -v
 
   pipeline-contracts:
     name: Lookback window + partial-spend billing guards
