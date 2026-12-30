@@ -76,6 +76,13 @@ CREATE TABLE IF NOT EXISTS runs (
     cost_usd    REAL
 );
 
+-- The last answer of something that may be away later. `data` is JSON.
+CREATE TABLE IF NOT EXISTS last_copies (
+    name        TEXT PRIMARY KEY,
+    read_at     TEXT NOT NULL,
+    data        TEXT NOT NULL
+);
+
 -- One row per open incident. `fingerprint` identifies the incident (not the
 -- day), so a source that stays broken for three weeks alerts once rather than
 -- twenty-one times.
@@ -192,6 +199,31 @@ class AdminStore:
 
     def last_job(self, action: str, target: str) -> dict[str, Any] | None:
         return next(iter(self.jobs(action=action, target=target, limit=1)), None)
+
+    def history(self, limit: int) -> list[dict[str, Any]]:
+        """Every job, newest first, and before those what is only in audit_log:
+        an action that was no job yet left a line there, and no result. Its `id`
+        is null. The lines that belong to a job are not repeated."""
+        rows = self._read(
+            "SELECT id, id AS n, started_at, finished_at, principal, action, target, inputs, state,"
+            " reason FROM jobs"
+            " UNION ALL SELECT NULL, id, ts, NULL, principal, action, target, '{}', outcome, ''"
+            " FROM audit_log a WHERE detail NOT LIKE 'job %' AND NOT EXISTS"
+            " (SELECT 1 FROM jobs WHERE jobs.action = a.action AND jobs.started_at <= a.ts)"
+            " ORDER BY started_at DESC, n DESC LIMIT ?", (limit,))
+        return [{k: v for k, v in self._job(row).items() if k != "n"} for row in rows]
+
+    # --- the last copy of an answer -------------------------------------------
+
+    def keep_copy(self, name: str, data: Any) -> str:
+        now = _now()
+        self._write("INSERT OR REPLACE INTO last_copies (name, read_at, data) VALUES (?, ?, ?)",
+                    (name, now, json.dumps(data)))
+        return now
+
+    def last_copy(self, name: str) -> tuple[str, Any] | None:
+        rows = self._read("SELECT read_at, data FROM last_copies WHERE name = ?", (name,))
+        return (rows[0]["read_at"], json.loads(rows[0]["data"])) if rows else None
 
     # --- re-runs ------------------------------------------------------------
 

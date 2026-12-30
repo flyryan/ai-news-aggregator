@@ -21,15 +21,19 @@ import re
 import statistics
 import subprocess
 import threading
+from collections import deque
+from dataclasses import dataclass
 from datetime import date as Date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from .github import GitHubClient, GitHubError
+from .reports import plain_failures
 from .store import AdminStore
 
-__all__ = ["PANEL_COMMIT", "Runs", "asked_for", "did_real_work", "moment", "run_seconds"]
+__all__ = ["PANEL_COMMIT", "Failure", "Runs", "asked_for", "did_real_work", "moment",
+           "run_seconds", "why_failed"]
 
 logger = logging.getLogger("admin_service.runs")
 
@@ -39,6 +43,7 @@ WORKFLOW = "daily-pipeline.yml"
 PANEL_COMMIT = "Published from the admin panel"
 
 _NAME = re.compile(r"Daily Pipeline · (\S+) · (.+)")
+_GATE = "PIPELINE COMPLETED WITH MISSING CRITICAL CONTENT"
 _USAGE = re.compile(rb'(?<!\\)"hero_image_usage": (null|\{[^{}]*\})')
 
 
@@ -81,6 +86,48 @@ def asked_for(run: dict[str, Any]) -> tuple[str | None, str | None]:
     if not by and re.fullmatch(r"watchdog|panel \d+", named[2]):
         by = named[2]
     return (today if named[1] == "today" else _day(named[1])), by
+
+
+@dataclass(frozen=True)
+class Failure:
+    reason: str
+    href: str  # the step that failed, or the run
+    invalid: bool = False  # there was a report, and it failed the check
+    log: list[str] | None = None  # its end. None: not read
+    log_error: str | None = None
+
+
+def why_failed(github: GitHubClient, run: dict[str, Any], jobs: list[dict[str, Any]],
+               lines: int = 0) -> Failure:
+    """Say why a run failed. The pipeline ends its log with the reason."""
+    job, step = next(((job, step) for job in jobs for step in job["steps"]
+                      if step["conclusion"] in ("failure", "timed_out")), (None, None))
+    if step is None:
+        return Failure("The run failed on GitHub.", run["html_url"])
+    failures: list[str] = []
+    stopped, in_gate, error = None, False, None
+    tail: deque[str] = deque(maxlen=lines)
+    try:
+        for line in github.log_lines(job["id"]):
+            tail.append(line)
+            if _GATE in line:
+                in_gate = True
+            elif in_gate and (held := re.search(r" - ERROR -   - (.+)", line)):
+                failures.append(held[1])
+            elif held := re.match(r"  FAIL: (.+)", line):
+                failures.append(held[1])
+            elif held := re.search(r" - ERROR - Pipeline failed: (.+)", line):
+                stopped = held[1]
+    except GitHubError as exc:
+        logger.info("the log of run %s could not be read: %s", run["id"], exc)
+        error = str(exc)
+    href = f"{job['html_url']}#step:{step['number']}:1" if job["html_url"] else run["html_url"]
+    reason = f"The run failed at “{step['name']}”."
+    if failures:
+        reason = " ".join(plain_failures(failures))
+    elif stopped:
+        reason += f" {stopped[:300]}"
+    return Failure(reason, href, bool(failures), None if error else list(tail), error)
 
 
 class Runs:

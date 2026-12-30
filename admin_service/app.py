@@ -32,6 +32,7 @@ from pydantic import BaseModel
 from datetime import date as Date, datetime
 
 from .actions import ACTIONS, ActionError, ActionRunner
+from .activity import Activity
 from .auth import CF_JWT_HEADER, AccessVerifier, AuthError, NotAuthorized, Principal
 from .balances import Balances
 from .config import AdminSettings
@@ -110,6 +111,7 @@ def create_app(
     runs = Runs(github, store, settings.repo_dir)
     reruns = Reruns(settings, store, runner, github, runs, reports, balances)
     heroes.reviews = reruns
+    activity = Activity(store, github, runs, reruns)
 
     def _reap() -> None:
         # The previous admin service left 2.4 GB of orphaned worktrees behind;
@@ -541,6 +543,25 @@ def create_app(
     def undo_rerun_hero(job_id: int, principal: Principal = Depends(require_person)) -> dict:
         reruns.undo_hero(job_id, principal.email)
         return reruns.review(job_id)
+
+    # --- Activity ---------------------------------------------------------------
+
+    @app.get("/api/runs")
+    def list_runs(principal: Principal = Depends(require_principal)) -> dict:
+        return activity.runs()
+
+    @app.get("/api/runs/{run_id}")
+    def show_run(run_id: int, principal: Principal = Depends(require_principal)) -> dict:
+        try:
+            return activity.run(run_id)
+        except GitHubError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.get("/api/history")
+    def show_history(limit: int = 50, principal: Principal = Depends(require_principal)) -> dict:
+        heroes.settle()
+        reruns.settle()
+        return activity.history(max(1, limit))
 
     # --- jobs -----------------------------------------------------------------
 

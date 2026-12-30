@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import shutil
 import subprocess
 import sys
@@ -46,7 +45,7 @@ from .github import GitHubClient, GitHubError
 from .heroes import HERO_FIELDS
 from .host_jobs import HostJobs, Refused, read_json, sha256, write, write_json
 from .reports import EASTERN, SOURCE_NAMES, Reports, plain_failures
-from .runs import WORKFLOW, Runs, asked_for, moment
+from .runs import WORKFLOW, Runs, asked_for, moment, why_failed
 
 __all__ = ["Reruns"]
 
@@ -64,8 +63,6 @@ SWEEPS_END = 10
 ARTIFACT = "report-for-review"
 PIPELINE_STEP = "Run pipeline"
 SCRIPT = "scripts/rerun_report.py"
-
-_GATE = "PIPELINE COMPLETED WITH MISSING CRITICAL CONTENT"
 
 
 def short(date: str) -> str:
@@ -301,35 +298,10 @@ class Reruns(HostJobs):
             steps.get(PIPELINE_STEP, ""), "preparing")
 
     def _run_failed(self, entry: dict[str, Any]) -> None:
-        """Say why. The pipeline ends its log with the reason."""
-        job, step = next(((job, step) for job in self._github.run_jobs(entry["run_id"])
-                          for step in job["steps"] if step["conclusion"] in ("failure", "timed_out")),
-                         (None, None))
-        if step is None:
-            self._end(entry, "failed", "failed", "The run failed on GitHub.")
-            return
-        failures: list[str] = []
-        stopped, in_gate = None, False
-        try:
-            for line in self._github.log_lines(job["id"]):
-                if _GATE in line:
-                    in_gate = True
-                elif in_gate and (held := re.search(r" - ERROR -   - (.+)", line)):
-                    failures.append(held[1])
-                elif held := re.match(r"  FAIL: (.+)", line):
-                    failures.append(held[1])
-                elif held := re.search(r" - ERROR - Pipeline failed: (.+)", line):
-                    stopped = held[1]
-        except GitHubError as exc:
-            logger.info("the log of run %s could not be read: %s", entry["run_id"], exc)
-        link = f"{job['html_url']}#step:{step['number']}:1" if job["html_url"] else entry["html_url"]
-        if failures:
-            self._end(entry, "invalid", "failed", " ".join(plain_failures(failures)), html_url=link)
-            return
-        reason = f"The run failed at “{step['name']}”."
-        if stopped:
-            reason += f" {stopped[:300]}"
-        self._end(entry, "failed", "failed", reason, html_url=link)
+        run = {"id": entry["run_id"], "html_url": entry["html_url"]}
+        failure = why_failed(self._github, run, self._github.run_jobs(entry["run_id"]))
+        self._end(entry, "invalid" if failure.invalid else "failed", "failed", failure.reason,
+                  html_url=failure.href)
 
     def _fetch(self, entry: dict[str, Any]) -> None:
         artifact = next((a for a in self._github.artifacts(entry["run_id"])
@@ -415,17 +387,21 @@ class Reruns(HostJobs):
     def of_date(self, date: str) -> dict[str, Any]:
         """The runs behind one day."""
         self.settle()
-        entries = {e.get("run_id"): e for e in self._store.reruns() if e["date"] == date}
         error, rows, usual = None, [], []
         try:
             usual = self._runs.usual(self._github.list_runs(limit=30))
-            rows = [self._run_row(run, entries.get(run["id"])) for run in self._runs.for_date(date)]
+            rows = self.run_rows(self._runs.for_date(date))
         except GitHubError as exc:
             error = str(exc)
         return {
             "runs": rows, "error": error,
             "usual_seconds": [min(usual), max(usual)] if usual else None,
         }
+
+    def run_rows(self, runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The runs as the screens list them. `runs` are described."""
+        entries = {e.get("run_id"): e for e in self._store.reruns()}
+        return [self._run_row(run, entries.get(run["id"])) for run in runs]
 
     def _run_row(self, run: dict[str, Any], entry: dict[str, Any] | None) -> dict[str, Any]:
         missing = None
@@ -443,7 +419,7 @@ class Reruns(HostJobs):
         else:
             result = "unpublished"
         by = "panel" if entry or str(run["asked_by"]).startswith("panel ") else run["asked_by"]
-        return {"id": run["id"], "began": run["created_at"], "by": by, "result": result,
+        return {"id": run["id"], "date": run["report_date"], "began": run["created_at"], "by": by, "result": result,
                 "missing": missing, "seconds": run["duration_seconds"]
                 if run["status"] == "completed" else None,
                 "cost_usd": run["cost_usd"], "html_url": run["html_url"]}
