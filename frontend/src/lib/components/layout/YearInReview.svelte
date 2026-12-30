@@ -67,6 +67,13 @@
 	</svg>
 {/snippet}
 
+{#snippet cover()}
+	<!-- The whole banner opens the film's page, where it waits for a click. Only
+	     the button starts it. The controls sit above this link. -->
+	<a class="cover" href={FILM_URL} target="_blank" rel="noopener" aria-label="Open AATF’s 2026 AI Year in Review"
+	></a>
+{/snippet}
+
 {#snippet clips()}
 	<!-- Silent shots from the film, seen through the see-through screen of the TV
 	     in the picture on top. Decorative, so hidden from screen readers. -->
@@ -101,6 +108,7 @@
 	<div class="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-8">
 		{#if full}
 			<section class="yir banner" aria-label="AATF’s 2026 AI Year in Review">
+				{@render cover()}
 				<div class="art">
 					<div class="stage">
 						{@render clips()}
@@ -144,6 +152,7 @@
 			</section>
 		{:else}
 			<section class="yir slim" aria-label="AATF’s 2026 AI Year in Review">
+				{@render cover()}
 				<div class="stage">
 					{@render clips()}
 					<picture>
@@ -173,6 +182,7 @@
 		--ivory: #fff7e3;
 		--honey: #ffd27e;
 		position: relative;
+		isolation: isolate;
 		overflow: hidden;
 		border-radius: 1rem;
 		background: var(--night);
@@ -182,6 +192,20 @@
 	.yir button:focus-visible {
 		outline-color: var(--honey);
 		outline-offset: 3px;
+	}
+
+	/* Under the buttons and month links, over everything else. */
+	.cover {
+		position: absolute;
+		inset: 0;
+		z-index: 1;
+		border-radius: inherit;
+	}
+	.yir .cover:focus-visible {
+		outline-offset: -3px;
+	}
+	.copy {
+		pointer-events: none;
 	}
 
 	.title {
@@ -210,6 +234,9 @@
 	}
 
 	.play {
+		position: relative;
+		z-index: 2;
+		pointer-events: auto;
 		display: inline-flex;
 		align-items: center;
 		gap: 0.7rem;
@@ -327,6 +354,8 @@
 	}
 
 	.months {
+		position: relative;
+		z-index: 2;
 		display: grid;
 		grid-template-columns: repeat(12, 1fr);
 	}
@@ -360,8 +389,7 @@
 		padding: 0 1.75rem;
 		background: #0b1822;
 	}
-	.slim .copy,
-	.slim .play {
+	.slim .copy {
 		position: relative;
 		z-index: 1;
 	}
