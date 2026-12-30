@@ -207,7 +207,8 @@ class AdminStore:
         rows = self._read(
             "SELECT id, id AS n, started_at, finished_at, principal, action, target, inputs, state,"
             " reason FROM jobs"
-            " UNION ALL SELECT NULL, id, ts, NULL, principal, action, target, '{}', outcome, ''"
+            " UNION ALL SELECT NULL, id, ts, NULL, principal, action, target, '{}', outcome,"
+            " CASE WHEN outcome IN ('refused', 'failed', 'error') THEN detail ELSE '' END"
             " FROM audit_log a WHERE detail NOT LIKE 'job %' AND NOT EXISTS"
             " (SELECT 1 FROM jobs WHERE jobs.action = a.action AND jobs.started_at <= a.ts)"
             " ORDER BY started_at DESC, n DESC LIMIT ?", (limit,))

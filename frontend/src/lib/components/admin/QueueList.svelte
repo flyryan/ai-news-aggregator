@@ -1,10 +1,15 @@
 <!-- Every re-run that is not over, and what can still be done about it. -->
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import { removeRerun } from '$lib/services/adminApi';
 	import { shortDate } from '$lib/services/heroView';
 	import { endedBadly, queueState, removable, reviewUrl } from '$lib/services/rerunView';
 	import { queue, refreshJobs } from '$lib/stores/adminStatus';
 	import type { Rerun } from '$lib/types/admin';
+
+	/** `children` is other work, or that there is none. Without it an empty queue
+	 * is not shown at all. */
+	let { title = 'Queue', children }: { title?: string; children?: Snippet } = $props();
 
 	let busy = $state(false);
 	let problem = $state<string | null>(null);
@@ -22,10 +27,11 @@
 	}
 </script>
 
-{#if $queue?.length || problem}
+{#if $queue?.length || problem || children}
 	<section id="queue">
-		<h2>Queue</h2>
+		<h2>{title}</h2>
 		{#if problem}<p class="bad" role="alert">{problem}</p>{/if}
+		{@render children?.()}
 		{#each $queue ?? [] as rerun (rerun.id)}
 			<div class="it row sp">
 				<span>

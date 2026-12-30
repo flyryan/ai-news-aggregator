@@ -13,7 +13,8 @@
 	const screens = [
 		{ href: '/admin', label: 'Today' },
 		{ href: '/admin/days', label: 'Days' },
-		{ href: '/admin/sources', label: 'Sources' }
+		{ href: '/admin/sources', label: 'Sources' },
+		{ href: '/admin/activity', label: 'Activity' }
 	];
 	const path = $derived($page.url.pathname.replace(/\/$/, ''));
 	/** A hero and a review belong to a day. */

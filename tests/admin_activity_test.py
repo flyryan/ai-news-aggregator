@@ -140,9 +140,9 @@ class HistoryTest(ActivityCase):
             store.record_action("a@example.com", "rebuild-web", None, "started", "x.service")
             store.finish_job(job, "failed", "why")
         self.assertEqual(
-            [("rebuild-web", "failed", job), ("git-sync", "refused", None),
-             ("rebuild-web", "started", None)],
-            [(e["action"], e["state"], e["id"]) for e in self.history()["entries"]])
+            [("rebuild-web", "failed", job, "why"), ("git-sync", "refused", None, "no"),
+             ("rebuild-web", "started", None, "")],
+            [(e["action"], e["state"], e["id"], e["reason"]) for e in self.history()["entries"]])
 
     def test_more_is_offered_only_when_there_is_more(self):
         for n in range(3):

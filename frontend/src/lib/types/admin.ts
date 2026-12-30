@@ -369,6 +369,49 @@ export interface DayRun {
 	html_url: string;
 }
 
+/** A run on the Activity screen, which lists every date. */
+export interface ActivityRun extends Omit<DayRun, 'result'> {
+	/** The report it was for. Null when nothing says so. */
+	date: string | null;
+	/** "unknown": it was going on when GitHub last answered. */
+	result: DayRun['result'] | 'unknown';
+}
+
+export interface RunList {
+	/** Null when GitHub could not be read and there is no earlier copy. */
+	runs: ActivityRun[] | null;
+	/** Schedule entries that ended within seconds, as they should. */
+	hidden: number;
+	/** When GitHub gave this list. */
+	read_at: string | null;
+	error: string | null;
+}
+
+export interface RunDetails {
+	jobs: RunJob[];
+	/** Why it failed. Null when it did not. */
+	reason: string | null;
+	/** The step that failed, or the run. */
+	href: string;
+	/** The end of the log of a failed run. Null when it was not read. */
+	log: string[] | null;
+	log_error: string | null;
+}
+
+/** Something that somebody did here. */
+export interface HistoryEntry {
+	/** Null for what was done before the panel had jobs. Its end was not recorded. */
+	id: number | null;
+	action: string;
+	target: string | null;
+	inputs: Record<string, unknown>;
+	principal: string;
+	started_at: string;
+	finished_at: string | null;
+	state: string;
+	reason: string;
+}
+
 export interface DayRuns {
 	runs: DayRun[];
 	usual_seconds: [number, number] | null;

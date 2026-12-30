@@ -1,5 +1,5 @@
 /** The words and choices of re-runs and their review, apart from the markup. */
-import type { DayRun, Rerun, RerunOffer, Review, Tone } from '$lib/types/admin';
+import type { ActivityRun, DayRun, Rerun, RerunOffer, Review, Tone } from '$lib/types/admin';
 import { easternTime, shortDate, type Step } from './heroView.ts';
 
 const ON_GITHUB = ['starting', 'running', 'fetching'];
@@ -183,12 +183,12 @@ export function publishRerunSteps(rerun: Rerun): Step[] {
 
 // --- the runs of a date ---------------------------------------------------------------
 
-export const runBy = (run: DayRun) =>
+export const runBy = (run: Pick<DayRun, 'by'>) =>
 	run.by
 		? { schedule: 'Schedule', watchdog: 'Watchdog', panel: 'You, from the panel' }[run.by]
 		: 'On GitHub, by hand';
 
-export function runResult(run: DayRun): {
+export function runResult(run: Pick<ActivityRun, 'result' | 'missing'>): {
 	text: string;
 	tone: Tone;
 	icon: 'ok' | 'failed' | 'alert' | 'clock' | 'spinner' | 'eye';

@@ -8,13 +8,16 @@ import type {
 	DayList,
 	DayRuns,
 	HeroPage,
+	HistoryEntry,
 	Job,
 	LatestReport,
 	ReportDay,
 	Rerun,
 	RerunOffer,
 	Review,
+	RunDetails,
 	RunJob,
+	RunList,
 	RunState,
 	SourceDay,
 	SourceGrid,
@@ -103,6 +106,13 @@ export const getActionLogs = (unit: string, lines = 200) =>
 	get<{ unit: string; lines: string[] }>(
 		`/api/actions/logs/${encodeURIComponent(unit)}?lines=${lines}`
 	);
+
+/** Who is signed in. */
+export const getMe = () => get<{ email: string }>('/api/me');
+export const getRunList = () => get<RunList>('/api/runs');
+export const getRunDetails = (id: number) => get<RunDetails>(`/api/runs/${id}`);
+export const getHistory = (limit: number) =>
+	get<{ entries: HistoryEntry[]; more: boolean }>(`/api/history?limit=${limit}`);
 
 export const getRunningJobs = () => get<{ jobs: Job[] }>('/api/jobs?running=1');
 
