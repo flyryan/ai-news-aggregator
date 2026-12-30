@@ -208,6 +208,9 @@ jobs:
         run: python3 -m unittest tests.research_status_test -v
       - name: Twitter timeline collection, account ID cache and search fallback
         run: python3 -m unittest tests.twitter_query_length_test tests.twitter_recovery_test -v
+      # 2026-12-29: SocialData hit $0 and two reports published without Twitter.
+      - name: A failed SocialData top-up alerts below $2 and never blocks the report
+        run: python3 -m unittest tests.socialdata_balance_test -v
       - name: Source routes, fallback exclusions and retry budgets
         run: python3 -m unittest tests.source_egress_test -v
       - name: News and research feed pagination and Eastern coverage boundaries

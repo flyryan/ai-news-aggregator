@@ -40,7 +40,6 @@ export interface Balance {
 	label: string;
 	unit: string;
 	balance: number | null;
-	balance_usd: number | null;
 	error: string;
 	history: BalanceHistoryPoint[];
 	burn_per_day: number | null;

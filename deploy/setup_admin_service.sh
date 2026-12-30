@@ -116,7 +116,7 @@ ADMIN_GITHUB_REPO=flyryan/ai-news-aggregator
 
 # Free balance probes for the dashboard.
 SCRAPECREATORS_API_KEY=
-TWITTERAPI_IO_KEY=
+SOCIALDATA_API_KEY=
 
 ADMIN_STATE_DB=/var/lib/aatf-admin/admin.sqlite3
 ADMIN_REPO_DIR=/home/ubuntu/ai-news-aggregator

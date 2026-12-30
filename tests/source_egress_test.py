@@ -198,7 +198,7 @@ class SourceEgressTests(unittest.TestCase):
         self.assertEqual(self.routes(), [None, PROXY])
 
     def test_admin_balances_recover_and_terminal_auth_does_one_attempt(self):
-        for probe, key in [(balances._probe_twitter, 'recharge_credits'),
+        for probe, key in [(balances._probe_socialdata, 'balance_usd'),
                            (balances._probe_scrapecreators, 'creditCount')]:
             self.send.reset_mock()
             self.send.side_effect = [response(503), response(body={key: 25}), response(401)]

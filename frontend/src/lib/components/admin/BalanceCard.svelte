@@ -33,13 +33,15 @@
 				</p>
 			{:else}
 				<p class="balance">
-					{b.balance.toLocaleString()}<span class="unit">{b.unit}</span>
+					{b.unit === 'USD' ? `$${b.balance.toFixed(2)}` : b.balance.toLocaleString()}<span class="unit">{b.unit}</span>
 				</p>
-				{#if b.balance_usd !== null}
-					<p class="text-xs text-trend-gray-500">${b.balance_usd.toFixed(2)}</p>
-				{/if}
-
-				{#if b.days_remaining !== null && b.burn_per_day !== null}
+				{#if b.vendor === 'socialdata'}
+					<p class="mt-2 text-sm" class:urgent={b.urgent}>
+						{b.urgent
+							? 'The auto top-up at $5 did not happen. Add funds at socialdata.tools.'
+							: 'Tops up automatically at $5.'}
+					</p>
+				{:else if b.days_remaining !== null && b.burn_per_day !== null}
 					<p class="mt-2 text-sm" class:urgent={b.urgent}>
 						~{Math.round(b.days_remaining)} days left at {b.burn_per_day}/day
 					</p>

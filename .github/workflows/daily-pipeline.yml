@@ -665,6 +665,19 @@ jobs:
           report_date="${TARGET_DATE_INPUT:-$(TZ=America/New_York date +%F)}"
           python3 scripts/reddit_credit_health.py --date "$report_date"
 
+      # The account tops up at $5; under $2 means that failed. Checked again after
+      # collection, because one day can take it from just above $2 to near zero.
+      - name: Check the SocialData balance before collection
+        if: steps.schedule_gate.outputs.should_run == 'true'
+        continue-on-error: true
+        shell: bash
+        env:
+          SOCIALDATA_API_KEY: ${{ secrets.SOCIALDATA_API_KEY }}
+        run: |
+          set -euo pipefail
+          report_date="${TARGET_DATE_INPUT:-$(TZ=America/New_York date +%F)}"
+          python3 scripts/socialdata_balance_health.py --date "$report_date"
+
       - name: Run pipeline
         if: steps.schedule_gate.outputs.should_run == 'true'
         env:
@@ -810,6 +823,17 @@ jobs:
           set -euo pipefail
           report_date="${TARGET_DATE_INPUT:-$(TZ=America/New_York date +%F)}"
           python3 scripts/reddit_credit_health.py --date "$report_date" --record
+
+      - name: Check the SocialData balance after collection
+        if: always() && steps.schedule_gate.outputs.should_run == 'true'
+        continue-on-error: true
+        shell: bash
+        env:
+          SOCIALDATA_API_KEY: ${{ secrets.SOCIALDATA_API_KEY }}
+        run: |
+          set -euo pipefail
+          report_date="${TARGET_DATE_INPUT:-$(TZ=America/New_York date +%F)}"
+          python3 scripts/socialdata_balance_health.py --date "$report_date"
 
       - name: Upload pipeline diagnostics
         if: always() && steps.schedule_gate.outputs.should_run == 'true'

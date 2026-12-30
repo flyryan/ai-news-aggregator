@@ -92,12 +92,12 @@ class AdminStore:
     # --- balances ---------------------------------------------------------
 
     def record_balance(
-        self, vendor: str, balance: int, balance_usd: float | None = None
+        self, vendor: str, balance: float, balance_usd: float | None = None
     ) -> None:
         self._conn.execute(
             "INSERT INTO balance_history (ts, vendor, balance, balance_usd)"
             " VALUES (?, ?, ?, ?)",
-            (_now(), vendor, int(balance), balance_usd),
+            (_now(), vendor, balance, balance_usd),
         )
         self._conn.commit()
 

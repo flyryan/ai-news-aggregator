@@ -170,7 +170,7 @@ def create_app(
             "balances": fetch_balances(
                 store,
                 scrapecreators_key=os.environ.get("SCRAPECREATORS_API_KEY", ""),
-                twitter_key=os.environ.get("TWITTERAPI_IO_KEY", ""),
+                socialdata_key=os.environ.get("SOCIALDATA_API_KEY", ""),
             )
         }
 
