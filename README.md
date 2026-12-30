@@ -771,6 +771,8 @@ python3 scripts/regenerate_hero.py -a -t 4                        # 4 parallel t
 python3 scripts/regenerate_hero.py 2026-01-06 -e "Add a coffee cup to the scene"
 ```
 
+The admin panel's Hero screen (`/admin/hero`) makes the same edits as numbered drafts, shows each next to the live image, and publishes one after a confirmation. `config/hero_image.yaml` names the model for the daily workflow and the panel.
+
 ### Other Utility Scripts
 
 | Script | Purpose |

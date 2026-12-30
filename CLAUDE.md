@@ -81,12 +81,23 @@ attributes on that URL; `/preview/<job>/...` serves only the preview's data file
 view a preview in local dev, open it on `:8200`, not the Vite origin — the layout shows
 a loud misconfiguration banner if `?preview=` is present but no attribute was injected.
 
-**Promotion** runs as `aatf-promote@<job>.service` → `scripts/promote_preview.sh` (as
-ubuntu: signed commit + push to main), never inside the admin service — `aatfadmin`
-cannot write the checkout and holds no signing key by design. The publishable-file
-allowlist exists in both `admin_service/preview.py` and the promote script on purpose;
-`tests/preview_wiring_test.py` pins them equal, along with the deterministic
-`<kind>-<date>` job ids the hero unit and sudoers globs depend on.
+**Hero drafts** (`/admin/hero?date=`) are separate from report previews. Each is a folder
+`/var/lib/aatf-admin/heroes/<date>-NNN` with a `request.json` holding the typed instruction;
+only the id reaches a unit name or command line. `aatf-hero-regen@<id>` runs
+`scripts/hero_draft.py`, which calls `HeroGenerator.edit()`, the same surgical edit as
+`regenerate_hero.py -e`, and never falls back to a full generation. An unchanged image is
+reported, not shown as a draft. `aatf-publish-hero@<id>` runs `scripts/publish_hero.sh`: it
+refuses if the live hero is not the one the draft was reviewed against, and commits only
+`hero.webp` and the three hero fields of `summary.json`. The panel says "Live" only after
+the public site returns the new image. `admin_service/heroes.py` holds the states.
+
+**Promotion** of a report preview runs as `aatf-promote@<job>.service` →
+`scripts/promote_preview.sh`. Both publishing units run as ubuntu (signed commit + push to
+main), never inside the admin service — `aatfadmin` cannot write the checkout and holds no
+signing key by design. The publishable-file allowlist exists in both
+`admin_service/preview.py` and the promote script on purpose; `tests/preview_wiring_test.py`
+pins them equal, along with the `report-<date>` and `<date>-NNN` ids that the units and
+sudoers globs depend on.
 
 **Agent rebuild trigger:** `scripts/trigger_rebuild.sh` POSTs an HMAC-signed request to
 the `rebuild-web` hook on `webhook.aatf.ai` (secret from `AATF_REBUILD_WEBHOOK_SECRET`
@@ -474,7 +485,14 @@ python3 scripts/regenerate_hero.py 2026-01-06
 
 # With custom prompt override
 python3 scripts/regenerate_hero.py 2026-01-06 --prompt "Custom scene description"
+
+# Change only what the instruction names (the admin panel's Hero screen does the same)
+python3 scripts/regenerate_hero.py 2026-01-06 -e "Remove the headline boxes"
 ```
+
+The production model is in `config/hero_image.yaml`, which the daily workflow, the admin
+panel and `regenerate_hero.py` (with `mode: openrouter`) read. The repository variables
+`PIPELINE_IMAGE_MODEL_PIN` and `PIPELINE_IMAGE_DISPLAY_NAME` override it in the workflow.
 
 ## RSS Feeds
 
