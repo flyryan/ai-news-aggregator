@@ -56,3 +56,37 @@ export function promotionIsOn(latestEdition: string | undefined, now: Date): boo
 	if (!latestEdition || latestEdition < FIRST_EDITION) return false;
 	return easternDate(now) < FIRST_DAY_WITHOUT;
 }
+
+/** Where the film's ending begins, in seconds: the right-hand end of December. */
+const ENDING = 1941;
+
+/** Where this visitor is in the film. `null` for someone who hasn't started. */
+export type Place = { done: true } | { done: false; seconds: number; month: number } | null;
+
+/**
+ * Reads the place the film's page saves in a cookie shared across aatf.ai:
+ * `yir2026=<seconds>.<film length>.<month 1-12>`, or `yir2026=done` from the
+ * ending on. This site only reads it. Anything unexpected counts as not started.
+ */
+export function savedPlace(cookies: string): Place {
+	const value = cookies.match(/(?:^|;\s*)yir2026=([^;]*)/)?.[1];
+	if (value === 'done') return { done: true };
+	const [, seconds, length, month] = (value?.match(/^(\d{1,5})\.(\d{1,5})\.(\d{1,2})$/) ?? []).map(Number);
+	if (!(seconds <= length && month >= 1 && month <= 12)) return null;
+	return { done: false, seconds, month };
+}
+
+/** 1213 is "20:13". */
+export function clock(seconds: number): string {
+	return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+/** How much of a month (1-12) the visitor has watched, from 0 to 1. */
+export function watched(month: number, place: Place): number {
+	if (!place) return 0;
+	if (place.done || month < place.month) return 1;
+	if (month > place.month) return 0;
+	const start = MONTHS[month - 1].start;
+	const end = MONTHS[month]?.start ?? ENDING;
+	return Math.min(1, Math.max(0, (place.seconds - start) / (end - start)));
+}

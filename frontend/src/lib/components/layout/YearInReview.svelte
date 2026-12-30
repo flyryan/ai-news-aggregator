@@ -7,7 +7,16 @@
 	import { onMount, tick } from 'svelte';
 	import { page } from '$app/stores';
 	import { availableDates } from '$lib/stores/dateStore';
-	import { FILM_URL, MONTHS, PLAY_URL, promotionIsOn } from '$lib/services/yearInReview';
+	import {
+		FILM_URL,
+		MONTHS,
+		PLAY_URL,
+		clock,
+		promotionIsOn,
+		savedPlace,
+		watched,
+		type Place
+	} from '$lib/services/yearInReview';
 
 	const ART = '/assets/year-in-review-2026';
 	const SHRUNK_KEY = 'year-in-review-2026-shrunk';
@@ -16,6 +25,7 @@
 	let moving = false; // whether the clips may play: not when the reader prefers less motion
 	let video: HTMLVideoElement | undefined;
 	let slimLink: HTMLAnchorElement | undefined;
+	let place: Place = null; // where this visitor left off in the film
 
 	onMount(() => {
 		try {
@@ -24,12 +34,19 @@
 			// Storage can be blocked; the banner then shows in full each time.
 		}
 		moving = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+		readPlace();
 	});
+
+	// Also read again when they come back from the film's tab.
+	function readPlace() {
+		place = savedPlace(document.cookie);
+	}
 
 	$: on =
 		promotionIsOn($availableDates[0], new Date()) && !$page.url.pathname.startsWith('/admin');
 	$: isHome = $page.url.pathname === '/' && !$page.url.searchParams.get('category');
 	$: full = isHome && !shrunk;
+	$: playUrl = place && !place.done ? `${PLAY_URL}&t=${place.seconds}` : PLAY_URL;
 
 	// The element is replaced when the banner changes size; play follows `moving`.
 	$: if (video) {
@@ -65,6 +82,17 @@
 	<svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true">
 		<path d="M6 3.9Q6 1.8 8 3L21 10.7Q23 12 21 13.3L8 21Q6 22.2 6 20.1Z" fill="currentColor" />
 	</svg>
+{/snippet}
+
+{#snippet playLabel()}
+	{@render playIcon()}
+	{#if !place}
+		Play the film
+	{:else if place.done}
+		Watch it again
+	{:else}
+		<span>Resume the film <small>{MONTHS[place.month - 1].name} · {clock(place.seconds)}</small></span>
+	{/if}
 {/snippet}
 
 {#snippet cover()}
@@ -104,6 +132,9 @@
 	</button>
 {/snippet}
 
+<svelte:window on:focus={readPlace} on:pageshow={readPlace} />
+<svelte:document on:visibilitychange={readPlace} />
+
 {#if on}
 	<div class="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-8">
 		{#if full}
@@ -135,11 +166,14 @@
 						The year in AI as a <span>39-minute</span> animated film,
 						<strong>drawn live in your browser by code.</strong>
 					</p>
-					<a class="play" href={PLAY_URL} target="_blank" rel="noopener">{@render playIcon()}Play the film</a>
+					<a class="play" href={playUrl} target="_blank" rel="noopener">{@render playLabel()}</a>
 				</div>
 				<ul class="months" aria-label="Start the film at a month">
-					{#each MONTHS as month}
-						<li>
+					{#each MONTHS as month, i}
+						<li
+							style:--watched={watched(i + 1, place)}
+							class:here={place && !place.done && place.month === i + 1}
+						>
 							<a
 								href="{FILM_URL}#t={month.start}"
 								target="_blank"
@@ -168,7 +202,7 @@
 					</p>
 					<p class="line short"><strong>Drawn live in your browser by code</strong></p>
 				</div>
-				<a bind:this={slimLink} class="play" href={PLAY_URL} target="_blank" rel="noopener">{@render playIcon()}Play the film</a>
+				<a bind:this={slimLink} class="play" href={playUrl} target="_blank" rel="noopener">{@render playLabel()}</a>
 				{@render pauseButton()}
 			</section>
 		{/if}
@@ -247,6 +281,15 @@
 		background: var(--honey);
 		border-radius: 999px;
 		transition: background 160ms ease;
+	}
+	.play small {
+		display: block;
+		font-size: 0.8em;
+		font-weight: 600;
+		line-height: 1.25;
+	}
+	.play:has(small) {
+		line-height: 1.2;
 	}
 	.play:hover {
 		background: var(--ivory);
@@ -358,6 +401,30 @@
 		z-index: 2;
 		display: grid;
 		grid-template-columns: repeat(12, 1fr);
+	}
+	.months li {
+		position: relative;
+	}
+	/* The line over the months fills up to where the visitor left off. */
+	.months li::before,
+	.months .here::after {
+		content: '';
+		position: absolute;
+		left: 0;
+		top: 0;
+		z-index: 1;
+		height: 2px;
+		width: calc(var(--watched) * 100%);
+		background: var(--honey);
+		pointer-events: none;
+	}
+	.months .here::after {
+		left: calc(var(--watched) * 100%);
+		top: -3px;
+		width: 8px;
+		height: 8px;
+		margin-left: -4px;
+		border-radius: 999px;
 	}
 	.months a {
 		display: block;
