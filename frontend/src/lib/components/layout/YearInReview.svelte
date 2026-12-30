@@ -3,6 +3,10 @@
 	 * Promotion for AATF's 2026 AI Year in Review (https://2026.aatf.ai).
 	 * The home page gets the full banner; every other page, and the home page
 	 * once a reader has shrunk it, gets the slim bar. See yearInReview.ts for when.
+	 *
+	 * The picture is alive: Skunky breathes and blinks, and fireworks in the window
+	 * light the room (yearInReviewScene, made by the film's team). The still picture
+	 * stays underneath and shows whenever that can't run or isn't wanted.
 	 */
 	import { onMount, tick } from 'svelte';
 	import { page } from '$app/stores';
@@ -17,12 +21,15 @@
 		watched,
 		type Place
 	} from '$lib/services/yearInReview';
+	import type { LiveScene, SceneName } from '$lib/yearInReviewScene/scene';
 
 	const ART = '/assets/year-in-review-2026';
 	const SHRUNK_KEY = 'year-in-review-2026-shrunk';
 
 	let shrunk = false;
-	let moving = false; // whether the clips may play: not when the reader prefers less motion
+	let moving = false; // whether anything may move: not when the reader prefers less motion
+	let live = false; // whether the moving scene has taken over from the still picture
+	let width: 'phone' | 'tablet' | 'desktop' = 'desktop';
 	let video: HTMLVideoElement | undefined;
 	let slimLink: HTMLAnchorElement | undefined;
 	let place: Place = null; // where this visitor left off in the film
@@ -35,6 +42,19 @@
 		}
 		moving = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 		readPlace();
+
+		// The same steps as in the styles below: each width has its own picture.
+		const phone = window.matchMedia('(max-width: 767px)');
+		const tablet = window.matchMedia('(min-width: 768px) and (max-width: 1099px)');
+		const measure = () =>
+			(width = phone.matches ? 'phone' : tablet.matches ? 'tablet' : 'desktop');
+		measure();
+		phone.addEventListener('change', measure);
+		tablet.addEventListener('change', measure);
+		return () => {
+			phone.removeEventListener('change', measure);
+			tablet.removeEventListener('change', measure);
+		};
 	});
 
 	// Also read again when they come back from the film's tab.
@@ -48,6 +68,9 @@
 	$: full = isHome && !shrunk;
 	$: playUrl = place && !place.done ? `${PLAY_URL}&t=${place.seconds}` : PLAY_URL;
 
+	let scene: SceneName;
+	$: scene = full ? (width === 'tablet' ? 'lean' : 'desk') : width === 'phone' ? 'lean' : 'rug';
+
 	// The element is replaced when the banner changes size; play follows `moving`.
 	$: if (video) {
 		if (moving) video.play().catch(playRefused);
@@ -59,6 +82,50 @@
 	// swapped or paused mid-start.
 	function playRefused(e: DOMException) {
 		if (e.name === 'NotAllowedError') moving = false;
+	}
+
+	/** Runs the moving scene on its canvas, from the first time it may move. */
+	function alive(canvas: HTMLCanvasElement, wanted: boolean) {
+		let made: LiveScene | undefined;
+		let asked = false;
+		let gone = false;
+
+		// The still picture comes back, and the clips go on without the scene.
+		function fail() {
+			made = undefined;
+			if (!gone) live = false;
+		}
+		async function make() {
+			asked = true;
+			try {
+				const { createScene } = await import('$lib/yearInReviewScene/scene');
+				if (gone) return;
+				const ready = await createScene(canvas, { scene, assetBase: ART, video, onfail: fail });
+				if (gone) return ready.destroy();
+				made = ready;
+				live = true;
+				follow();
+			} catch {
+				fail();
+			}
+		}
+		function follow() {
+			if (wanted && !asked) make();
+			else if (wanted) made?.play().catch(playRefused);
+			else made?.pause();
+		}
+		follow();
+		return {
+			update(now: boolean) {
+				wanted = now;
+				follow();
+			},
+			destroy() {
+				gone = true;
+				live = false;
+				made?.destroy();
+			}
+		};
 	}
 
 	async function shrink() {
@@ -119,11 +186,17 @@
 	></video>
 {/snippet}
 
+{#snippet moves()}
+	{#key scene}
+		<canvas use:alive={moving} aria-hidden="true"></canvas>
+	{/key}
+{/snippet}
+
 {#snippet pauseButton()}
 	<button
 		type="button"
 		class="round pause"
-		aria-label={moving ? 'Pause the film clips' : 'Play the film clips'}
+		aria-label={moving ? 'Pause the animation' : 'Play the animation'}
 		on:click={() => (moving = !moving)}
 	>
 		<svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
@@ -141,7 +214,7 @@
 			<section class="yir banner" aria-label="AATF’s 2026 AI Year in Review">
 				{@render cover()}
 				<div class="art">
-					<div class="stage">
+					<div class="stage" class:live>
 						{@render clips()}
 						<picture>
 							<source
@@ -152,6 +225,7 @@
 							/>
 							<img src="{ART}/desk.webp" alt="" width="2432" height="608" />
 						</picture>
+						{@render moves()}
 					</div>
 					{@render pauseButton()}
 					<button type="button" class="round close" aria-label="Shrink this banner" on:click={shrink}>
@@ -187,12 +261,13 @@
 		{:else}
 			<section class="yir slim" aria-label="AATF’s 2026 AI Year in Review">
 				{@render cover()}
-				<div class="stage">
+				<div class="stage" class:live>
 					{@render clips()}
 					<picture>
 						<source media="(max-width: 767px)" srcset="{ART}/lean.webp" width="1200" height="514" />
 						<img src="{ART}/rug.webp" alt="" width="3200" height="400" />
 					</picture>
+					{@render moves()}
 				</div>
 				<div class="copy">
 					{@render title()}
@@ -321,6 +396,16 @@
 		height: 100%;
 		max-width: none;
 	}
+	.stage canvas {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+	}
+	/* Both have a see-through TV screen, so only one may show. */
+	.stage.live img {
+		visibility: hidden;
+	}
 	.stage video {
 		position: absolute;
 		object-fit: cover;
@@ -385,15 +470,16 @@
 		margin-top: 0.35rem;
 	}
 	.banner .round {
-		top: 0.75rem;
+		right: 0.75rem;
 		width: 2.25rem;
 		height: 2.25rem;
 	}
 	.banner .close {
-		right: 0.75rem;
+		top: 0.75rem;
 	}
+	/* Down here it leaves the sky free for the fireworks. */
 	.banner .pause {
-		right: 3.6rem;
+		bottom: 0.75rem;
 	}
 
 	.months {
