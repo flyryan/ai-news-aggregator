@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { page } from '$app/stores';
 	import { browser } from '$app/environment';
+	import { availableDates } from '$lib/stores/dateStore';
+	import { FILM_URL, promotionIsOn } from '$lib/services/yearInReview';
 	import { CATEGORY_CONFIG, type Category } from '$lib/types';
 
 	const categories: Category[] = ['news', 'research', 'social', 'reddit'];
@@ -115,7 +117,51 @@
 						About
 					</a>
 				</li>
+
+				<!-- The Year in Review film, while it is promoted (yearInReview.ts).
+				     Shown only where the row has room for an eighth item. -->
+				{#if promotionIsOn($availableDates[0], new Date())}
+					<li class="review-item">
+						<a href={FILM_URL} target="_blank" rel="noopener" class="nav-link tap whitespace-nowrap review-link">
+							<svg class="review-icon" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true">
+								<path d="M6 3.9Q6 1.8 8 3L21 10.7Q23 12 21 13.3L8 21Q6 22.2 6 20.1Z" fill="currentColor" />
+							</svg>
+							2026 in Review
+						</a>
+					</li>
+				{/if}
 			</ul>
 		</div>
 	</div>
 </nav>
+
+<style>
+	.review-item {
+		display: none;
+	}
+	.review-link {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.45rem;
+		font-weight: 600;
+		color: #8a5a00;
+	}
+	:global(.dark) .review-link {
+		color: #ffd27e;
+	}
+	/* 768-1023px uses the short category labels, 1024px up the long ones. */
+	@media (min-width: 800px) {
+		.review-item {
+			display: block;
+		}
+	}
+	@media (min-width: 1024px) and (max-width: 1099px) {
+		.review-icon {
+			display: none;
+		}
+		.review-link {
+			padding-left: 0.25rem;
+			padding-right: 0.25rem;
+		}
+	}
+</style>

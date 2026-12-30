@@ -8,6 +8,7 @@
 	import { get } from 'svelte/store';
 	import Header from '$lib/components/layout/Header.svelte';
 	import Navigation from '$lib/components/layout/Navigation.svelte';
+	import YearInReview from '$lib/components/layout/YearInReview.svelte';
 	import Footer from '$lib/components/layout/Footer.svelte';
 	import { isPreview, previewLabel } from '$lib/services/dataBase';
 	import { announcement } from '$lib/stores/announcer';
@@ -109,6 +110,7 @@
 	<!-- scroll-mt: the skip link must land <main> below the sticky navigation,
 	     the same 5rem the item cards keep. -->
 	<main id="main" tabindex="-1" bind:this={mainElement} class="flex-1 scroll-mt-20">
+		<YearInReview />
 		<slot />
 	</main>
 
