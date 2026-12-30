@@ -138,17 +138,19 @@ class AdminBalanceTests(unittest.TestCase):
         self.assertEqual(balances.LOW_BALANCE_USD, health.LOW_BALANCE_USD)
 
     def test_panel_starts_with_only_the_files_the_host_installs(self):
-        # The service runs from /opt/aatf-admin, which holds admin_service/ and
-        # the scripts these two files copy there, not the whole checkout.
-        for installer in ('deploy/setup_admin_service.sh', 'deploy/units/aatf-admin-redeploy.service'):
-            with self.subTest(installer), TemporaryDirectory() as app:
-                shutil.copytree(ROOT / 'admin_service', Path(app) / 'admin_service')
-                for name in set(re.findall(r'scripts/\w+\.py', (ROOT / installer).read_text())):
-                    (Path(app) / name).parent.mkdir(exist_ok=True)
-                    shutil.copy(ROOT / name, Path(app) / name)
-                result = subprocess.run([sys.executable, '-c', 'import admin_service.balances'],
-                                        cwd=app, env={}, capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stderr[-400:])
+        # The service runs from its own folder under /opt/aatf-admin, which holds
+        # admin_service/ and the scripts the update copies there, not the checkout.
+        installer = (ROOT / 'deploy/update_admin_service.sh').read_text()
+        names = set(re.findall(r'\$RELEASE/(scripts/\w+\.py)', installer))
+        self.assertTrue(names)
+        with TemporaryDirectory() as app:
+            shutil.copytree(ROOT / 'admin_service', Path(app) / 'admin_service')
+            for name in names:
+                (Path(app) / name).parent.mkdir(exist_ok=True)
+                shutil.copy(ROOT / name, Path(app) / name)
+            result = subprocess.run([sys.executable, '-c', 'import admin_service.balances'],
+                                    cwd=app, env={}, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr[-400:])
 
     def test_top_ups_make_a_runway_meaningless(self):
         self.store._conn.execute(

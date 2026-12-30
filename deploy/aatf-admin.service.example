@@ -5,7 +5,7 @@
 # through sudo-allowlisted oneshot units (see deploy/units/), so a flaw here
 # cannot rebuild containers or reach the docker socket directly.
 #
-# Install: see deploy/setup_admin_service.sh
+# Installed by deploy/update_admin_service.sh, together with the version it runs.
 [Unit]
 Description=AATF admin panel
 After=network-online.target
@@ -15,7 +15,8 @@ Wants=network-online.target
 Type=simple
 User=aatfadmin
 Group=aatfadmin
-WorkingDirectory=/opt/aatf-admin
+# current is a link to the version that runs: deploy/update_admin_service.sh.
+WorkingDirectory=/opt/aatf-admin/current
 
 # Secrets and access configuration. Root-owned, mode 0640, group aatfadmin.
 EnvironmentFile=/etc/aatf-admin/admin.env
@@ -29,7 +30,7 @@ UMask=0002
 # --factory so AdminSettings.from_env() runs at startup and can stop the unit.
 # A module-level app instance would build at import time, turning a config error
 # into an import traceback in whatever happens to import the module.
-ExecStart=/opt/aatf-admin/venv/bin/uvicorn \
+ExecStart=/opt/aatf-admin/current/venv/bin/uvicorn \
     --factory admin_service.app:create_app \
     --host 127.0.0.1 --port 8200 \
     --no-server-header --log-level info

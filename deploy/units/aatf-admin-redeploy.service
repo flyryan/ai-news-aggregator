@@ -1,8 +1,9 @@
-# Re-sync the admin service's own code from the checkout and restart it.
+# Update the admin service from the checkout.
 #
 # The service runs from /opt/aatf-admin rather than the checkout so a
 # git reset --hard cannot swap code under a live process. The cost is that
-# admin changes need this step; this unit is that step.
+# admin changes need this step; this unit is that step. The new version is built
+# and checked beside the running one, and this unit fails if it does not work.
 #
 # Deliberately does NOT take the privileged lock: it restarts the admin service,
 # which would otherwise deadlock against a lock that service is waiting on.
@@ -13,13 +14,10 @@ Description=AATF admin self-redeploy
 Type=oneshot
 User=root
 
-ExecStart=/usr/bin/rsync -a --delete --exclude __pycache__ \
-    /home/ubuntu/ai-news-aggregator/admin_service/ /opt/aatf-admin/admin_service/
-ExecStart=/usr/bin/install -D -m 0644 /home/ubuntu/ai-news-aggregator/scripts/source_egress.py /opt/aatf-admin/scripts/source_egress.py
-ExecStart=/opt/aatf-admin/venv/bin/pip install --quiet -r \
-    /home/ubuntu/ai-news-aggregator/admin_service/requirements.txt
-ExecStart=/usr/bin/systemctl restart aatf-admin.service
+ExecStart=/home/ubuntu/ai-news-aggregator/deploy/update_admin_service.sh
 
 TimeoutStartSec=600
+# Time to put the earlier version back if the update is stopped half way.
+TimeoutStopSec=180
 StandardOutput=journal
 StandardError=journal

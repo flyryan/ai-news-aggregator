@@ -3,10 +3,12 @@
 #
 #   sudo ./deploy/setup_admin_service.sh
 #
+# The service itself is installed last, by update_admin_service.sh: it replaces
+# the running version only after the new one has been built and checked.
+#
 # Does NOT write secrets. It creates /etc/aatf-admin/admin.env and hero.env
-# with empty placeholders on first run; fill those in before starting the
-# service. The service refuses to start with them unset, which is the intended
-# behavior.
+# with empty placeholders on first run. Until the access settings are filled in
+# the service cannot start, so it is not installed; run this again afterwards.
 set -euo pipefail
 
 USER_NAME="aatfadmin"
@@ -15,8 +17,6 @@ STATE_DIR="/var/lib/aatf-admin"
 ENV_DIR="/etc/aatf-admin"
 ENV_FILE="$ENV_DIR/admin.env"
 HERO_ENV_FILE="$ENV_DIR/hero.env"
-REPO_DIR="/home/ubuntu/ai-news-aggregator"
-UNIT_DST="/etc/systemd/system/aatf-admin.service"
 WRAPPER_DST="/usr/local/sbin/aatf-admin-trigger"
 SUDOERS_DST="/etc/sudoers.d/aatf-admin"
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -71,7 +71,6 @@ else
 fi
 
 echo "Installing the sudo wrapper, sudoers policy, and units..."
-install -o root -g root -m 0644 "$HERE/aatf-admin.service.example" "$UNIT_DST"
 install -o root -g root -m 0755 "$HERE/aatf-admin-trigger" "$WRAPPER_DST"
 
 # visudo validates BEFORE the file is live; a syntax error in sudoers.d can
@@ -83,24 +82,12 @@ for unit in "$HERE"/units/*.service; do
     install -o root -g root -m 0644 "$unit" "/etc/systemd/system/$(basename "$unit")"
 done
 
-echo "Syncing application code..."
-# The service runs its own copy so a mid-deploy checkout cannot swap code under
-# a live process.
-rsync -a --delete --exclude '__pycache__' \
-    "$REPO_DIR/admin_service/" "$APP_DIR/admin_service/"
-install -D -m 0644 "$REPO_DIR/scripts/source_egress.py" "$APP_DIR/scripts/source_egress.py"
-
-if [ ! -d "$APP_DIR/venv" ]; then
-    echo "Creating venv..."
-    python3 -m venv "$APP_DIR/venv"
-fi
-"$APP_DIR/venv/bin/pip" install --quiet --upgrade pip
-"$APP_DIR/venv/bin/pip" install --quiet -r "$REPO_DIR/admin_service/requirements.txt"
-
 install -d -o root -g "$USER_NAME" -m 0750 "$ENV_DIR"
 if [ ! -f "$ENV_FILE" ]; then
     echo "Creating $ENV_FILE with empty placeholders -- fill these in."
     cat > "$ENV_FILE" <<'ENVEOF'
+# Set a key without showing it: sudo deploy/set_admin_key.py NAME
+#
 # Cloudflare Access. Both required; the service will not start without them.
 ADMIN_CF_TEAM_DOMAIN=
 ADMIN_CF_AUD=
@@ -132,15 +119,13 @@ if [ ! -f "$HERO_ENV_FILE" ]; then
 # Environment for aatf-hero-regen@.service (runs scripts/regenerate_hero.py as
 # ubuntu). The script reads the repo's config/providers.yaml, which is
 # git-ignored: copy it onto the host and put the API key(s) it interpolates
-# here, e.g.
-#   GOOGLE_API_KEY=
+# here: sudo deploy/set_admin_key.py NAME hero
 ENVEOF
     chown root:ubuntu "$HERO_ENV_FILE"
     chmod 0640 "$HERO_ENV_FILE"
 fi
 
 systemctl daemon-reload
-systemctl enable aatf-admin.service >/dev/null
 
 # The panel is the built SPA bundle, which exists only inside the web Docker
 # image (the host has no node). Export it now if the image is present; the
@@ -155,8 +140,16 @@ echo "Provisioned. Remaining host prerequisites the panel needs:"
 echo "  - hero regeneration: repo venv with pipeline deps + config/providers.yaml"
 echo "    (host is web-only today; hero-regen fails cleanly until these exist)"
 echo "  - promotion: ubuntu's git must have commit signing configured"
-echo "Next:"
-echo "  1. Fill in $ENV_FILE (the service refuses to start until you do)"
-echo "  2. sudo systemctl restart aatf-admin"
-echo "  3. curl -sS localhost:8200/api/health"
-echo "  4. Open https://admin.aatf.ai/admin through Cloudflare Access"
+
+for key in ADMIN_CF_TEAM_DOMAIN ADMIN_CF_AUD ADMIN_ALLOWED_EMAILS; do
+    if ! grep -Eq "^$key=.+" "$ENV_FILE"; then
+        echo "The service is not installed yet: $key is empty in $ENV_FILE."
+        echo "Fill in the access settings there, then run this script again."
+        exit 0
+    fi
+done
+
+echo
+"$HERE/update_admin_service.sh"
+systemctl enable aatf-admin.service >/dev/null
+echo "Open https://admin.aatf.ai/admin through Cloudflare Access"
