@@ -14,9 +14,9 @@ That makes two things load-bearing:
    `systemctl start aatf-*` lets a caller start any unit whose name they can
    arrange to exist.
 2. The wrapper must validate its action against a fixed allowlist and must not
-   interpolate caller input into a shell. The date argument for hero-regen
-   reaches a systemd instance name; `2026-01-01; rm -rf /` must be rejected by
-   pattern, not escaped and hoped for.
+   interpolate caller input into a shell. The hero draft id (a date and a
+   number) reaches a systemd instance name; `2026-01-01-001; rm -rf /` must be
+   rejected by pattern, not escaped and hoped for.
 
 Both layers were verified against real sudo on the host: the glob denies
 injection, traversal, non-dates, and extra arguments before the wrapper runs.
@@ -35,7 +35,9 @@ WRAPPER = REPO_ROOT / "deploy" / "aatf-admin-trigger"
 SUDOERS = REPO_ROOT / "deploy" / "aatf-admin.sudoers"
 UNITS_DIR = REPO_ROOT / "deploy" / "units"
 
-EXPECTED_ACTIONS = {"rebuild-web", "git-sync", "hero-regen", "admin-redeploy", "promote"}
+EXPECTED_ACTIONS = {"rebuild-web", "git-sync", "hero-regen", "publish-hero", "admin-redeploy",
+                    "promote"}
+HERO_ACTIONS = ("hero-regen", "publish-hero")
 
 
 def _sudoers_command_lines():
@@ -81,14 +83,16 @@ class SudoersTest(unittest.TestCase):
             "NOPASSWD: ALL is unrestricted root for the panel user",
         )
 
-    def test_hero_regen_argument_is_shaped_like_a_date(self):
-        hero_lines = [l for l in _sudoers_command_lines() if "hero-regen" in l]
-        self.assertEqual(1, len(hero_lines), "expected exactly one hero-regen rule")
-        self.assertIn(
-            "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]", hero_lines[0],
-            "the hero-regen date must be constrained by a character-class glob so "
-            "sudo refuses injection before the wrapper runs",
-        )
+    def test_hero_arguments_are_shaped_like_a_draft_id(self):
+        for action in HERO_ACTIONS:
+            with self.subTest(action):
+                [line] = [l for l in _sudoers_command_lines() if f" {action}" in l]
+                self.assertTrue(
+                    line.endswith(f" {action} [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"
+                                  "-[0-9][0-9][0-9]"),
+                    "the draft id must be constrained by a character-class glob so sudo "
+                    "refuses injection before the wrapper runs",
+                )
 
 
 class WrapperTest(unittest.TestCase):
@@ -102,12 +106,6 @@ class WrapperTest(unittest.TestCase):
     def test_wrapper_enumerates_exactly_the_known_actions(self):
         for action in EXPECTED_ACTIONS:
             self.assertIn(action, self.body, f"wrapper does not handle {action!r}")
-
-    def test_wrapper_validates_the_date_argument(self):
-        self.assertIn(
-            "[0-9]{4}-[0-9]{2}-[0-9]{2}", self.body,
-            "wrapper must validate the hero date against a YYYY-MM-DD pattern",
-        )
 
     def test_wrapper_syntax_is_valid(self):
         result = subprocess.run(
@@ -127,9 +125,10 @@ class WrapperTest(unittest.TestCase):
     def test_wrapper_actually_refuses_bad_input(self):
         for args, expected in (
             (["bogus"], 2),
-            (["hero-regen", "2026-01-01; rm -rf /"], 3),
-            (["hero-regen", "../../etc"], 3),
-            (["hero-regen", "notadate"], 3),
+            *(([action, bad], 3) for action in HERO_ACTIONS for bad in (
+                "", "2026-01-01", "2026-01-01-1", "2026-01-01-001; rm -rf /",
+                "2026-01-01-001\n2026-01-01-002", "../../etc", "notadate")),
+            (["promote", "hero-2026-01-01"], 3),
         ):
             with self.subTest(args=args):
                 result = subprocess.run(
@@ -161,10 +160,8 @@ class UnitStatusTest(unittest.TestCase):
     def test_terminal_states(self):
         done = self.status(ActiveState="inactive", Result="success", ExecMainStatus=0, Job="")
         self.assertEqual((True, True), (done.finished, done.succeeded))
-        failed = self.status(ActiveState="failed", Result="exit-code", ExecMainStatus=1, Job="",
-                             InvocationID="0123abcd")
+        failed = self.status(ActiveState="failed", Result="exit-code", ExecMainStatus=1, Job="")
         self.assertEqual((True, False), (failed.finished, failed.succeeded))
-        self.assertEqual("0123abcd", failed.invocation_id)
 
 
 class UnitsTest(unittest.TestCase):
@@ -174,6 +171,7 @@ class UnitsTest(unittest.TestCase):
             "aatf-rebuild-web.service",
             "aatf-git-sync.service",
             "aatf-hero-regen@.service",
+            "aatf-publish-hero@.service",
             "aatf-admin-redeploy.service",
             "aatf-promote@.service",
         }
@@ -183,7 +181,8 @@ class UnitsTest(unittest.TestCase):
         # admin-redeploy is exempt: it restarts the admin service and would
         # deadlock against a lock that service is waiting on.
         for name in ("aatf-rebuild-web.service", "aatf-git-sync.service",
-                     "aatf-hero-regen@.service", "aatf-promote@.service"):
+                     "aatf-hero-regen@.service", "aatf-publish-hero@.service",
+                     "aatf-promote@.service"):
             body = (UNITS_DIR / name).read_text()
             self.assertIn(
                 "flock", body,
@@ -235,18 +234,23 @@ class UnitsTest(unittest.TestCase):
             "site down while the unit reads green",
         )
 
-    def test_hero_unit_writes_to_the_preview_tree(self):
-        body = (UNITS_DIR / "aatf-hero-regen@.service").read_text()
-        self.assertIn(
-            "--web-dir", body,
-            "hero regeneration must be redirected to a preview tree; hero.webp is "
-            "git-tracked and a direct write is reverted by the next deploy",
-        )
-        self.assertIn("previews/", body)
-        self.assertIn(
-            " -y", body,
-            "regenerate_hero.py prompts for confirmation; without -y the unit hangs",
-        )
+    def test_hero_units_run_the_right_script_on_the_draft_folder(self):
+        for name, command in (
+            ("aatf-hero-regen@.service",
+             "/home/ubuntu/ai-news-aggregator/venv/bin/python3 "
+             "scripts/hero_draft.py /var/lib/aatf-admin/heroes/%i"),
+            ("aatf-publish-hero@.service",
+             "/home/ubuntu/ai-news-aggregator/scripts/publish_hero.sh %i"),
+        ):
+            with self.subTest(name):
+                body = (UNITS_DIR / name).read_text().replace("\\\n", " ")
+                [start] = [l for l in body.splitlines() if l.startswith("ExecStart=")]
+                self.assertEqual(
+                    "ExecStart=/usr/bin/flock /var/lib/aatf-admin/privileged.lock " + command,
+                    " ".join(start.split()))
+                self.assertIn("User=ubuntu", body)
+                # The panel's user reads and later deletes what these write.
+                self.assertIn("UMask=0002", body)
 
 
 if __name__ == "__main__":

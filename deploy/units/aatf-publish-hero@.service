@@ -1,0 +1,24 @@
+# Publish one reviewed hero draft. %i is the draft, YYYY-MM-DD-NNN,
+# pattern-checked by sudoers and the trigger wrapper before it gets here, and
+# again by the script.
+#
+# Runs as ubuntu, not aatfadmin: publishing means writing the checkout and
+# creating an SSH-signed commit, and both the tree and the signing key belong
+# to ubuntu.
+[Unit]
+Description=AATF publish hero draft %i
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/ai-news-aggregator
+# published.json must be deletable by the panel, like the rest of the draft.
+UMask=0002
+
+ExecStart=/usr/bin/flock /var/lib/aatf-admin/privileged.lock \
+    /home/ubuntu/ai-news-aggregator/scripts/publish_hero.sh %i
+
+# Mostly time to wait for the lock: scripts/deploy.sh waits as long for it.
+TimeoutStartSec=1800
+StandardOutput=journal
+StandardError=journal

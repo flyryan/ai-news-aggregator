@@ -11,12 +11,16 @@ rows per day.
 
 from __future__ import annotations
 
+import json
+import logging
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 __all__ = ["AdminStore"]
+
+logger = logging.getLogger("admin_service.audit")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS audit_log (
@@ -29,6 +33,21 @@ CREATE TABLE IF NOT EXISTS audit_log (
     detail      TEXT
 );
 CREATE INDEX IF NOT EXISTS audit_log_ts ON audit_log(ts DESC);
+
+-- One row per job, written before it starts and updated with its result.
+-- `inputs` is JSON: what was asked for, including typed text.
+CREATE TABLE IF NOT EXISTS jobs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at  TEXT NOT NULL,
+    finished_at TEXT,
+    principal   TEXT NOT NULL,
+    action      TEXT NOT NULL,
+    target      TEXT,
+    inputs      TEXT NOT NULL,
+    state       TEXT NOT NULL,
+    reason      TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS jobs_action_target ON jobs(action, target);
 
 CREATE TABLE IF NOT EXISTS balance_history (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -88,6 +107,63 @@ class AdminStore:
             "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)
         ).fetchall()
         return [dict(row) for row in rows]
+
+    # --- jobs -------------------------------------------------------------
+
+    def start_job(
+        self, principal: str, action: str, target: str | None, inputs: dict[str, Any]
+    ) -> int:
+        cursor = self._conn.execute(
+            "INSERT INTO jobs (started_at, principal, action, target, inputs, state)"
+            " VALUES (?, ?, ?, ?, ?, 'running')",
+            (_now(), principal, action, target, json.dumps(inputs)),
+        )
+        self._conn.commit()
+        job_id = int(cursor.lastrowid)
+        self._journal(job_id)
+        return job_id
+
+    def finish_job(self, job_id: int, state: str, reason: str = "") -> None:
+        cursor = self._conn.execute(
+            "UPDATE jobs SET state = ?, reason = ?, finished_at = ?"
+            " WHERE id = ? AND state = 'running'",
+            (state, reason, _now(), job_id),
+        )
+        self._conn.commit()
+        if cursor.rowcount:  # two requests can see the same job end
+            job = self._journal(job_id)
+            self.record_action(job["principal"], job["action"], job["target"], state,
+                               f"job {job_id}: {reason}" if reason else f"job {job_id}")
+
+    def _journal(self, job_id: int) -> dict[str, Any]:
+        """The same record in the system journal, as one line: JSON escapes
+        every line break and control character that somebody typed."""
+        job = self.job(job_id)
+        logger.info("job %s", json.dumps(job))
+        return job
+
+    @staticmethod
+    def _job(row: sqlite3.Row) -> dict[str, Any]:
+        return {**dict(row), "inputs": json.loads(row["inputs"])}
+
+    def job(self, job_id: int) -> dict[str, Any] | None:
+        row = self._conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return self._job(row) if row else None
+
+    def jobs(
+        self, *, running: bool = False, action: str | None = None, target: str = "",
+        state: str | None = None, limit: int = 1000,
+    ) -> list[dict[str, Any]]:
+        """Newest first. `target` matches the start of a job's target."""
+        rows = self._conn.execute(
+            "SELECT * FROM jobs WHERE (? IS NULL OR state = ?) AND (? IS NULL OR action = ?)"
+            " AND substr(coalesce(target, ''), 1, ?) = ? ORDER BY id DESC LIMIT ?",
+            (*["running" if running else state] * 2, action, action, len(target), target, limit),
+        ).fetchall()
+        return [self._job(row) for row in rows]
+
+    def last_job(self, action: str, target: str) -> dict[str, Any] | None:
+        return next(iter(self.jobs(action=action, target=target, limit=1)), None)
 
     # --- balances ---------------------------------------------------------
 

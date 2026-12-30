@@ -1,17 +1,15 @@
-# Regenerate the hero image for one report date. %i is the date.
+# Make one hero draft. %i is the draft, YYYY-MM-DD-NNN.
 #
-# Writes into the preview area, not web/data: hero.webp is git-tracked, so a
-# direct write would be reverted by the next deploy. Promotion is a separate,
-# explicit step.
-#
-# --web-dir redirects the whole output tree (regenerate_hero.py builds both
-# hero.webp and summary.json beneath it), so preview needs no code change.
-# -y skips the confirmation prompt, which would hang a non-interactive unit.
+# The panel has written what to do into the draft's folder; nothing that was
+# typed is on this command line. scripts/hero_draft.py writes the image and its
+# result into the same folder and nothing into the checkout. Publishing is a
+# separate, explicit step (aatf-publish-hero@.service).
 #
 # Runs as ubuntu rather than root: it only needs the pipeline venv and the
-# preview directory, and the image API key is scoped to that user's env file.
+# draft folder. hero.env holds OPENROUTER_API_KEY for the model that
+# config/hero_image.yaml names.
 [Unit]
-Description=AATF hero regeneration for %i
+Description=AATF hero draft %i
 
 [Service]
 Type=oneshot
@@ -19,19 +17,14 @@ User=ubuntu
 WorkingDirectory=/home/ubuntu/ai-news-aggregator
 EnvironmentFile=/etc/aatf-admin/hero.env
 
-# The preview tree is owned by aatfadmin with a setgid group directory
-# (deploy/setup_admin_service.sh puts ubuntu in the aatfadmin group). 0002 so
-# the files written here stay group-writable: the admin service must be able
-# to serve and later delete them.
+# The panel's user (aatfadmin) makes the folder, with its group set for
+# everything inside; ubuntu is in that group. 0002 so that the files written
+# here stay group-writable: the panel must be able to serve and delete them.
 UMask=0002
 
-# previews/hero-%i matches PreviewManager's deterministic job id (hero-<date>).
-# The panel creates the preview first, so this directory exists and is seeded
-# with the live summary.json the script needs for its prompt.
 ExecStart=/usr/bin/flock /var/lib/aatf-admin/privileged.lock \
     /home/ubuntu/ai-news-aggregator/venv/bin/python3 \
-    scripts/regenerate_hero.py %i -y \
-    --web-dir /var/lib/aatf-admin/previews/hero-%i/web
+    scripts/hero_draft.py /var/lib/aatf-admin/heroes/%i
 
 TimeoutStartSec=900
 StandardOutput=journal

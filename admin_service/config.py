@@ -33,6 +33,7 @@ def _require(env: Mapping[str, str], key: str) -> str:
 
 
 DEFAULT_ADMIN_ORIGIN = "https://admin.aatf.ai"
+DEFAULT_PUBLIC_SITE = "https://news.aatf.ai"
 
 # https for any host; plain http only for a service running on this machine.
 _ORIGIN = re.compile(
@@ -68,6 +69,7 @@ class AdminSettings:
     github_token: str
     github_repo: str
     admin_origins: frozenset[str] = frozenset({DEFAULT_ADMIN_ORIGIN})
+    public_site_url: str = DEFAULT_PUBLIC_SITE
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "AdminSettings":
@@ -123,6 +125,10 @@ class AdminSettings:
             github_token=(env.get("ADMIN_GITHUB_TOKEN") or "").strip(),
             github_repo=(env.get("ADMIN_GITHUB_REPO") or "flyryan/ai-news-aggregator").strip(),
             admin_origins=_admin_origins(env.get("ADMIN_ORIGIN") or ""),
+            # A published hero is live once this address returns it.
+            public_site_url=(
+                env.get("ADMIN_PUBLIC_SITE_URL") or DEFAULT_PUBLIC_SITE
+            ).strip().rstrip("/"),
         )
 
     def issuer_url(self) -> str:

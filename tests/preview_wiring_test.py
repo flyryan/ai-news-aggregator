@@ -5,14 +5,15 @@ Context / why this exists
 Preview generation crosses three components that never import each other:
 
   1. PreviewManager (admin_service/preview.py) creates previews/<job>/web/
-  2. aatf-hero-regen@<date>.service hardcodes --web-dir previews/hero-<date>/web
+  2. the host job that fills a preview writes below that folder
   3. scripts/promote_preview.sh publishes previews/<job>/web/data/<date>
 
 The first version of this feature drifted exactly here: job ids carried a
-random uuid suffix while the unit's path did not, so hero output landed in a
+random uuid suffix while the unit's path did not, so the output landed in a
 sibling directory no preview ever listed. The operator saw the seeded LIVE
 data under a draft banner, and promote reported "nothing to publish". Nothing
-crashed; the wiring was simply not connected.
+crashed; the wiring was simply not connected. Hero drafts, where that
+happened, now have their own module and tests/hero_api_test.py.
 
 The same shape of drift applies to the publishable-file allowlist, which
 exists twice on purpose (the promote script must not trust the panel process)
@@ -31,7 +32,6 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 UNITS_DIR = REPO_ROOT / "deploy" / "units"
-HERO_UNIT = UNITS_DIR / "aatf-hero-regen@.service"
 PROMOTE_UNIT = UNITS_DIR / "aatf-promote@.service"
 PROMOTE_SCRIPT = REPO_ROOT / "scripts" / "promote_preview.sh"
 WRAPPER = REPO_ROOT / "deploy" / "aatf-admin-trigger"
@@ -59,40 +59,14 @@ def _manager(tmp: str, repo: Path = REPO_ROOT):
     return PreviewManager(settings, AdminStore(settings.state_db))
 
 
-class JobIdMatchesHeroUnitTest(unittest.TestCase):
-    def test_manager_layout_matches_the_unit_template(self):
-        # Non-comment lines only: the unit's comments also mention --web-dir.
-        exec_body = "\n".join(
-            line for line in HERO_UNIT.read_text().splitlines()
-            if line.strip() and not line.strip().startswith("#")
-        )
-        match = re.search(r"--web-dir\s+(\S+)", exec_body)
-        self.assertIsNotNone(match, "hero unit must redirect output with --web-dir")
-        unit_path = match.group(1)  # .../previews/hero-%i/web
-
-        date = "2026-01-02"
-        with tempfile.TemporaryDirectory() as tmp:
-            manager = _manager(tmp)
-            preview = manager.create("hero", date)
-            web_dir = manager.web_dir(preview.job_id)
-
-        expected_suffix = unit_path.replace("%i", date).split("/previews/", 1)[1]
-        actual_suffix = str(web_dir).split("/previews/", 1)[1]
-        self.assertEqual(
-            expected_suffix, actual_suffix,
-            "aatf-hero-regen@.service and PreviewManager derive DIFFERENT paths "
-            "from the same date. The unit writes where no preview looks: the "
-            "operator then previews the seeded live data and approves something "
-            "that was never generated. Job ids must be exactly <kind>-<date>.",
-        )
-
+class PreviewIdTest(unittest.TestCase):
     def test_recreating_a_preview_replaces_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             manager = _manager(tmp)
-            first = manager.create("hero", "2026-01-02")
-            marker = manager.web_dir(first.job_id) / "data" / "2026-01-02" / "hero.webp"
+            first = manager.create("report", "2026-01-02")
+            marker = manager.web_dir(first.job_id) / "data" / "2026-01-02" / "news.json"
             marker.write_bytes(b"old draft")
-            second = manager.create("hero", "2026-01-02")
+            second = manager.create("report", "2026-01-02")
             self.assertEqual(first.job_id, second.job_id)
             self.assertFalse(
                 marker.exists(),
@@ -100,10 +74,17 @@ class JobIdMatchesHeroUnitTest(unittest.TestCase):
                 "files a later promote would publish",
             )
 
+    def test_heroes_are_not_previews(self):
+        # They have numbered drafts of their own (admin_service/heroes.py).
+        from admin_service.preview import PreviewError
+
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(PreviewError):
+            _manager(tmp).create("hero", "2026-01-02")
+
 
 class DraftPermissionsTest(unittest.TestCase):
-    """The service (aatfadmin) seeds a draft; the hero unit (ubuntu, a member
-    of the aatfadmin group) replaces files in it. Report files are 0644."""
+    """The service (aatfadmin) seeds a draft; host units (ubuntu, a member of
+    the aatfadmin group) replace files in it. Report files are 0644."""
 
     def test_seeded_files_and_folders_are_group_writable(self):
         date = "2026-01-02"
@@ -117,7 +98,7 @@ class DraftPermissionsTest(unittest.TestCase):
                 path.write_text("{}")
                 path.chmod(0o644)
             manager = _manager(tmp, repo)
-            preview = manager.create("hero", date)
+            preview = manager.create("report", date)
             manager.seed_from_live(preview.job_id, date)
 
             draft = list(preview.path.rglob("*"))
@@ -154,10 +135,11 @@ class PromoteActionWiringTest(unittest.TestCase):
 
     def test_wrapper_validates_promote_job_ids(self):
         for args, expected in (
-            (["promote", "hero-2026-01-01"], None),  # only sudo/systemctl missing here
-            (["promote", "hero-2026-01-01; id"], 3),
+            (["promote", "report-2026-01-01"], None),  # only sudo/systemctl missing here
+            (["promote", "hero-2026-01-01"], 3),  # heroes have publish-hero
+            (["promote", "report-2026-01-01; id"], 3),
             (["promote", "../../etc"], 3),
-            (["promote", "hero-notadate"], 3),
+            (["promote", "report-notadate"], 3),
             (["promote"], 3),
         ):
             with self.subTest(args=args):
@@ -177,16 +159,17 @@ class PromoteActionWiringTest(unittest.TestCase):
             line for line in SUDOERS.read_text().splitlines()
             if "promote" in line and not line.strip().startswith("#")
         ]
-        self.assertEqual(2, len(lines), "expected one promote rule per preview kind")
+        self.assertEqual(1, len(lines), "expected one promote rule per preview kind")
         for line in lines:
             self.assertIn(
-                "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]", line,
+                "promote report-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]", line,
                 "the promote job id must be constrained by a character-class glob "
                 "so sudo refuses injection before the wrapper runs",
             )
 
     def test_promote_script_refuses_bad_job_ids(self):
-        for job in ("hero-2026-01-01; id", "../../etc", "hero-notadate", ""):
+        for job in ("hero-2026-01-01", "report-2026-01-01; id", "../../etc",
+                    "report-notadate", ""):
             with self.subTest(job=job):
                 result = subprocess.run(
                     ["bash", str(PROMOTE_SCRIPT), job],

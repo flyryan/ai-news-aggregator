@@ -20,21 +20,57 @@ import re
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    RedirectResponse,
+    Response,
+)
+from pydantic import BaseModel
 
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from .actions import ACTIONS, ActionError, ActionRunner, ActionStatus
+from .actions import ACTIONS, ActionError, ActionRunner
 from .auth import CF_JWT_HEADER, AccessVerifier, AuthError, NotAuthorized, Principal
 from .balances import fetch_balances
 from .config import AdminSettings
 from .dashboard import cost_series, health_series, latest_report, source_day_detail
 from .github import GitHubClient, GitHubError
-from .preview import Preview, PreviewError, PreviewManager
+from .heroes import HeroDrafts, HeroError
+from .preview import PreviewError, PreviewManager
 from .store import AdminStore
 
 logger = logging.getLogger("admin_service")
+
+
+class DraftRequest(BaseModel):
+    mode: str = "edit"  # "edit" the starting image, or make a "new" one
+    instructions: str = ""
+    start_from: str = "live"  # "live", "draft:<number>" or "version:<commit>"
+
+
+class KeepRequest(BaseModel):
+    live_sha256: str
+
+
+class PublishRequest(BaseModel):
+    """What was on the screen when Publish was pressed."""
+
+    draft_sha256: str
+    live_sha256: str | None = None  # null when the date had no hero
+
+
+def _log_to_journal() -> None:
+    """Send this service's own log lines to stderr, and so to the journal.
+
+    Uvicorn sets up only its own loggers, which would drop the audit lines.
+    """
+    if not logger.handlers:
+        logger.addHandler(logging.StreamHandler())
+        logger.setLevel(logging.INFO)
+        logger.propagate = False
 
 
 def create_app(
@@ -48,20 +84,22 @@ def create_app(
 
     runner = ActionRunner(store)
     previews = PreviewManager(settings, store)
+    heroes = HeroDrafts(settings, store, runner)
     github = GitHubClient(settings.github_repo, settings.github_token)
 
     def _reap_previews() -> None:
         # The previous admin service left 2.4 GB of orphaned worktrees behind;
         # retention is load-bearing, not tidiness. Never let it hurt the app.
         try:
-            removed = previews.reap()
+            removed = previews.reap() + heroes.reap()
             if removed:
-                logger.info("reaped %d expired preview(s)", removed)
+                logger.info("reaped %d expired preview(s) and draft(s)", removed)
         except Exception:  # noqa: BLE001 - retention must never take the panel down
             logger.exception("preview reaping failed")
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        _log_to_journal()
         _reap_previews()
 
         async def daily() -> None:
@@ -87,6 +125,7 @@ def create_app(
     app.state.store = store
     app.state.runner = runner
     app.state.previews = previews
+    app.state.heroes = heroes
     app.state.github = github
 
     @app.middleware("http")
@@ -137,6 +176,12 @@ def create_app(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Cloudflare Access authentication required.",
             ) from exc
+
+    def require_person(principal: Principal = Depends(require_principal)) -> Principal:
+        """For changes: a service token can read, and that is all."""
+        if principal.kind != "user":
+            raise HTTPException(status_code=403, detail="Only a signed-in person can do this.")
+        return principal
 
     # Exposed so later modules can reuse the same dependency without rebuilding it.
     app.state.require_principal = require_principal
@@ -282,8 +327,8 @@ def create_app(
                     "danger": spec.danger,
                 }
                 for spec in ACTIONS.values()
-                # promote is driven by the Preview panel with its own confirm
-                # flow; listing it here would offer a raw job-id text box.
+                # Internal actions have a screen of their own with a review;
+                # listing them here would offer a raw id text box.
                 if not spec.internal
             ]
         }
@@ -294,6 +339,8 @@ def create_app(
         arg: str | None = None,
         principal: Principal = Depends(require_principal),
     ) -> dict:
+        if action in ACTIONS and ACTIONS[action].internal:
+            raise HTTPException(status_code=400, detail=f"{action} is not started from here.")
         try:
             unit = runner.start(action, principal.email, arg)
         except ActionError as exc:
@@ -360,39 +407,86 @@ def create_app(
                             "started", f"commit_outputs={commit_outputs}")
         return {"dispatched": True, "inputs": inputs}
 
+    # --- heroes ---------------------------------------------------------------
+
+    @app.exception_handler(HeroError)
+    def hero_error(_: Request, exc: HeroError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=exc.status)
+
+    @app.get("/api/heroes/{date}")
+    def hero_page(date: str, principal: Principal = Depends(require_principal)) -> dict:
+        return heroes.page(date)
+
+    @app.post("/api/heroes/{date}/drafts")
+    def make_hero_draft(
+        date: str, body: DraftRequest, principal: Principal = Depends(require_person)
+    ) -> dict:
+        heroes.create(date, principal.email, body.mode, body.instructions, body.start_from)
+        return heroes.page(date)
+
+    @app.get("/api/heroes/{date}/drafts/{number}")
+    def hero_draft(
+        date: str, number: int, principal: Principal = Depends(require_principal)
+    ) -> dict:
+        return heroes.draft(date, number)
+
+    @app.delete("/api/heroes/{date}/drafts/{number}")
+    def discard_hero_draft(
+        date: str, number: int, principal: Principal = Depends(require_person)
+    ) -> dict:
+        heroes.discard(date, number, principal.email)
+        return heroes.page(date)
+
+    @app.post("/api/heroes/{date}/drafts/{number}/keep")
+    def keep_hero_draft(
+        date: str, number: int, body: KeepRequest,
+        principal: Principal = Depends(require_person),
+    ) -> dict:
+        heroes.keep(date, number, principal.email, body.live_sha256)
+        return heroes.page(date)
+
+    @app.post("/api/heroes/{date}/drafts/{number}/publish")
+    def publish_hero_draft(
+        date: str, number: int, body: PublishRequest,
+        principal: Principal = Depends(require_person),
+    ) -> dict:
+        heroes.publish(date, number, principal.email, body.draft_sha256, body.live_sha256)
+        return heroes.page(date)
+
+    # --- jobs -----------------------------------------------------------------
+
+    @app.get("/api/jobs")
+    def list_jobs(
+        running: bool = False, principal: Principal = Depends(require_principal)
+    ) -> dict:
+        """Recent jobs, or with ?running=1 what is queued or running now."""
+        heroes.settle()
+        jobs = store.jobs(running=running, limit=50)
+        if running:
+            # The other actions are not jobs yet; systemd knows if they run.
+            for name, spec in ACTIONS.items():
+                if spec.needs_arg:
+                    continue
+                state = runner.status(spec.unit)
+                if state.active_state != "unknown" and not state.finished:
+                    jobs.append({"id": None, "action": name, "target": None,
+                                 "started_at": None, "state": "running"})
+        return {"jobs": jobs}
+
+    @app.get("/api/jobs/{job_id}")
+    def show_job(job_id: int, principal: Principal = Depends(require_principal)) -> dict:
+        heroes.settle()
+        job = store.job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="No such job.")
+        output = heroes.output(job) if job["action"] in ACTIONS else []
+        return {**job, "output": output}
+
     # --- previews -----------------------------------------------------------
-
-    def _failure_reason(state: ActionStatus) -> str:
-        """The first error the run logged, or its last words if it logged none."""
-        lines = [
-            line for line in runner.logs(state.unit, invocation=state.invocation_id) if line
-        ]
-        errors = [line.split(" - ERROR - ", 1)[1] for line in lines if " - ERROR - " in line]
-        return (errors[:1] or lines[-1:] or [f"The job ended with: {state.result}."])[0][:500]
-
-    def _describe(preview: Preview) -> dict:
-        """A preview with whether it can be used: making, ready, failed or unknown.
-
-        A hero draft starts as a copy of the live day, so an image being there
-        says nothing. It is ready only when the unit that makes it succeeded
-        and the image is a new one.
-        """
-        state, reason = "ready", ""
-        if preview.kind == "hero":
-            job = runner.status(ACTIONS["hero-regen"].unit.format(arg=preview.date))
-            if job.active_state == "unknown":
-                state, reason = "unknown", "The result of the image job could not be read."
-            elif not job.finished:
-                state = "making"
-            elif not job.succeeded:
-                state, reason = "failed", _failure_reason(job)
-            elif not previews.has_new_hero(preview.job_id):
-                state, reason = "failed", "No new image was made. This is still the live hero."
-        return {**preview.to_dict(), "state": state, "reason": reason}
 
     @app.get("/api/previews")
     def list_previews(principal: Principal = Depends(require_principal)) -> dict:
-        return {"previews": [_describe(p) for p in previews.list()]}
+        return {"previews": [p.to_dict() for p in previews.list()]}
 
     @app.post("/api/previews")
     def create_preview(
@@ -420,11 +514,6 @@ def create_app(
             files = previews.publishable_files(job_id)
         except PreviewError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        draft = _describe(previews.get(job_id))
-        if draft["state"] != "ready":
-            detail = draft["reason"] or "The image is still being made."
-            store.record_action(principal.email, "preview-promote", job_id, "refused", detail)
-            raise HTTPException(status_code=409, detail=detail)
         if not files:
             store.record_action(
                 principal.email, "preview-promote", job_id, "refused",
@@ -454,6 +543,15 @@ def create_app(
         store.record_action(principal.email, "preview-discard", job_id, "success", "")
         return {"discarded": True}
 
+    # `private`: Cloudflare is in front of this address and keeps images.
+    _PRIVATE = {"Cache-Control": "private"}
+
+    @app.get("/preview/hero-versions/{date}/{commit}.webp")
+    def serve_hero_version(
+        date: str, commit: str, principal: Principal = Depends(require_principal)
+    ) -> Response:
+        return Response(heroes.version(date, commit), media_type="image/webp", headers=_PRIVATE)
+
     @app.get("/preview/{job_id}/{path:path}")
     def serve_preview(
         job_id: str, path: str = "", principal: Principal = Depends(require_principal)
@@ -466,6 +564,15 @@ def create_app(
         straight into the 404 page instead of the report. The redirect keeps
         old-style preview URLs working.
         """
+        if job_id.startswith("hero-"):
+            found = heroes.file(job_id.removeprefix("hero-"), path)
+            if found is None:
+                raise HTTPException(status_code=404, detail="Not in this draft.")
+            if isinstance(found, bytes):
+                return Response(found, media_type="application/json",
+                                headers={"Cache-Control": "no-store"})
+            return FileResponse(found, media_type=_MEDIA_TYPES.get(found.suffix), headers=_PRIVATE)
+
         preview = previews.get(job_id)
         if preview is None:
             raise HTTPException(status_code=404, detail="No such preview.")
@@ -503,7 +610,18 @@ def create_app(
 
     _MEDIA_TYPES = {".webp": "image/webp", ".gz": "application/gzip", ".xml": "application/xml"}
 
-    _PREVIEW_ID = re.compile(r"^(hero|report)-\d{4}-\d{2}-\d{2}$")
+    def _preview_label(job_id: str) -> str | None:
+        """What the draft banner says, or None if there is no such draft."""
+        if job_id.startswith("hero-"):
+            draft = heroes.find(job_id.removeprefix("hero-"))
+            if draft is None:
+                return None
+            day = datetime.strptime(draft["date"], "%Y-%m-%d")
+            return f"Hero draft {draft['number']} for {day:%B} {day.day}, {day.year}"
+        preview = previews.get(job_id) if _PREVIEW_ID.fullmatch(job_id) else None
+        return preview and f"{preview.kind} preview for {preview.date}"
+
+    _PREVIEW_ID = re.compile(r"report-\d{4}-\d{2}-\d{2}")
 
     @app.get("/{path:path}")
     def serve_site(
@@ -561,17 +679,14 @@ def create_app(
         # preview URL is the exact failure this design exists to prevent.
         job_id = request.query_params.get("preview")
         if job_id is not None:
-            if not _PREVIEW_ID.fullmatch(job_id):
-                raise HTTPException(status_code=404, detail="Invalid preview id.")
-            preview = previews.get(job_id)
-            if preview is None:
+            label = _preview_label(job_id)
+            if label is None:
                 raise HTTPException(status_code=404, detail="No such preview.")
-            label = f"{preview.kind} preview for {preview.date}"
             # One targeted attribute insertion on the existing <body> tag; the
             # inline hydration script -- and its CSP hash -- stay untouched.
             html = html.replace(
                 "<body ",
-                f'<body data-aatf-data-base="/preview/{preview.job_id}" '
+                f'<body data-aatf-data-base="/preview/{job_id}" '
                 f'data-aatf-preview-label="{label}" ',
                 1,
             )

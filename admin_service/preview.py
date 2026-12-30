@@ -1,4 +1,6 @@
-"""Create, serve, and promote previews of unpublished content.
+"""Create, serve, and promote previews of unpublished reports.
+
+Hero drafts are separate; see heroes.py.
 
 Previews live under the state directory, which is outside the git checkout.
 That is not tidiness: scripts/deploy.sh runs `git reset --hard` and
@@ -15,7 +17,6 @@ only creates, lists, serves, and reaps.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import shutil
 from dataclasses import dataclass
@@ -27,7 +28,7 @@ from .store import AdminStore
 
 __all__ = ["Preview", "PreviewManager", "PreviewError"]
 
-VALID_KINDS = ("hero", "report")
+VALID_KINDS = ("report",)  # hero drafts are in heroes.py
 
 # Only the files the pipeline itself publishes. Never sweep the whole tree: a
 # stray file in a preview should not become a published artifact.
@@ -57,10 +58,6 @@ def _is_iso_date(value: str) -> bool:
         return True
     except (ValueError, TypeError):
         return False
-
-
-def _sha256(path: Path) -> str | None:
-    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
 
 
 @dataclass(frozen=True)
@@ -115,9 +112,8 @@ class PreviewManager:
         if not _is_iso_date(date):
             raise PreviewError(f"invalid date: {date}")
 
-        # The id is deterministic because two other layers must derive the same
-        # path from only (kind, date): aatf-hero-regen@<date>.service hardcodes
-        # previews/hero-<date>/web, and the sudoers glob for promotion can only
+        # The id is deterministic because other layers must derive the same path
+        # from only (kind, date), and the sudoers glob for promotion can only
         # constrain a kind-date shape, not a random suffix. One preview per
         # (kind, date); recreating replaces the old draft.
         job_id = f"{kind}-{date}"
@@ -136,12 +132,7 @@ class PreviewManager:
         return self._load(job_id)
 
     def seed_from_live(self, job_id: str, date: str) -> None:
-        """Copy the live day into the preview so partial regeneration has context.
-
-        regenerate_hero.py reads the existing summary.json to build its prompt
-        (scripts/regenerate_hero.py:228-230), so without this the hero unit
-        fails with a missing-summary error.
-        """
+        """Copy the live day into the preview, for a job that replaces part of it."""
         live = self._settings.repo_dir / "web" / "data" / date
         if not live.is_dir():
             raise PreviewError(f"no published data for {date}")
@@ -159,26 +150,10 @@ class PreviewManager:
             shutil.copyfile(live_index, self.web_dir(job_id) / "data" / "index.json")
 
         job_dir = self._job_dir(job_id)
-        meta_path = job_dir / "meta.json"
-        meta = json.loads(meta_path.read_text())
-        meta["seed_hero_sha256"] = _sha256(target / "hero.webp")
-        meta_path.write_text(json.dumps(meta, indent=2))
-
-        # The hero unit runs as another user in this directory's group and
-        # replaces files here, so the whole draft must be group-writable.
+        # Host units run as another user in this directory's group and
+        # replace files here, so the whole draft must be group-writable.
         for path in (job_dir, *job_dir.rglob("*")):
             path.chmod(path.stat().st_mode | 0o020)
-
-    def has_new_hero(self, job_id: str) -> bool:
-        """True when the draft's image is neither the one it started from nor
-        the one that is live now."""
-        job_dir = self._job_dir(job_id)
-        meta = json.loads((job_dir / "meta.json").read_text())
-        day = Path("web") / "data" / meta["date"] / "hero.webp"
-        image = _sha256(job_dir / day)
-        return image is not None and image not in (
-            meta.get("seed_hero_sha256"), _sha256(self._settings.repo_dir / day)
-        )
 
     def list(self) -> list[Preview]:
         previews = []

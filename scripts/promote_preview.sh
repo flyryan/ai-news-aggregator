@@ -13,7 +13,9 @@
 # configuration. The allowlist must stay identical to PUBLISHABLE in
 # admin_service/preview.py; tests/preview_wiring_test.py pins the two equal.
 #
-# Usage: promote_preview.sh <job-id>       # e.g. hero-2026-07-29
+# Heroes are not published here but by scripts/publish_hero.sh.
+#
+# Usage: promote_preview.sh <job-id>       # e.g. report-2026-07-29
 # Exit:  0 published | 3 bad input | 4 nothing to publish or unchanged
 #        5 signing not configured | 6 git failure
 set -euo pipefail
@@ -37,8 +39,8 @@ PUBLISHABLE=(
 )
 # END PUBLISHABLE
 
-if ! printf '%s' "$JOB" | grep -Eq '^(hero|report)-[0-9]{4}-[0-9]{2}-[0-9]{2}$'; then
-    echo "invalid job id: expected <kind>-YYYY-MM-DD, got '${JOB}'" >&2
+if ! [[ "$JOB" =~ ^report-[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+    echo "invalid job id: expected report-YYYY-MM-DD" >&2
     exit 3
 fi
 DATE="${JOB#*-}"

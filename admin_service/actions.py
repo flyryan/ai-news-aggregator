@@ -15,6 +15,7 @@ import logging
 import shutil
 import subprocess
 from dataclasses import dataclass
+from datetime import datetime
 
 from .store import AdminStore
 
@@ -57,9 +58,18 @@ ACTIONS: dict[str, ActionSpec] = {
     "hero-regen": ActionSpec(
         name="hero-regen",
         unit="aatf-hero-regen@{arg}.service",
-        needs_arg=True,
-        description="Regenerate a hero image into the preview area",
+        needs_arg=True,  # the draft id, YYYY-MM-DD-NNN
+        description="Make a hero draft",
         danger="medium",  # spends an image-model call
+        internal=True,  # the Hero screen drives this
+    ),
+    "publish-hero": ActionSpec(
+        name="publish-hero",
+        unit="aatf-publish-hero@{arg}.service",
+        needs_arg=True,  # the draft id
+        description="Publish a reviewed hero draft to the live site",
+        danger="high",  # signed commit to main; deploys to the public site
+        internal=True,  # the Hero screen drives this, with its own confirm
     ),
     "admin-redeploy": ActionSpec(
         name="admin-redeploy",
@@ -71,7 +81,7 @@ ACTIONS: dict[str, ActionSpec] = {
     "promote": ActionSpec(
         name="promote",
         unit="aatf-promote@{arg}.service",
-        needs_arg=True,  # the preview job id, <kind>-YYYY-MM-DD
+        needs_arg=True,  # the preview job id, report-YYYY-MM-DD
         description="Publish an approved preview to the live site",
         danger="high",  # signed commit to main; deploys to the public site
         internal=True,  # the Preview panel drives this, with its own confirm
@@ -86,7 +96,6 @@ class ActionStatus:
     result: str            # success | exit-code | timeout | oom-kill | signal | ...
     exit_code: int | None
     finished: bool
-    invocation_id: str = ""  # names this run of the unit in the journal
 
     @property
     def succeeded(self) -> bool:
@@ -143,7 +152,6 @@ class ActionRunner:
                     "--property=Result",
                     "--property=ExecMainStatus",
                     "--property=Job",
-                    "--property=InvocationID",
                 ],
                 capture_output=True, text=True, timeout=15, check=False,
             )
@@ -172,11 +180,10 @@ class ActionRunner:
             # inactive with the default result "success" until it begins.
             finished=active_state in ("inactive", "failed")
             and fields.get("Job", "") in ("", "0"),
-            invocation_id=fields.get("InvocationID", ""),
         )
 
-    def logs(self, unit: str, lines: int = 200, *, invocation: str = "") -> list[str]:
-        """Recent journal output for a unit, or for one run of it.
+    def logs(self, unit: str, lines: int = 200, *, since: str = "") -> list[str]:
+        """Recent journal output for a unit, or since an ISO time.
 
         Requires membership in systemd-journal; no sudo. Returns a single
         explanatory line rather than raising if the journal is unreadable --
@@ -185,7 +192,9 @@ class ActionRunner:
         if shutil.which("journalctl") is None:
             return ["journalctl unavailable on this host (expected in local dev)"]
 
-        source = [f"_SYSTEMD_INVOCATION_ID={invocation}"] if invocation else ["-u", unit]
+        source = ["-u", unit]
+        if since:
+            source.append(f"--since=@{int(datetime.fromisoformat(since).timestamp())}")
         try:
             completed = subprocess.run(
                 ["journalctl", *source, "-n", str(max(1, min(lines, 2000))),
