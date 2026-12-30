@@ -1,6 +1,7 @@
 <script lang="ts">
+	import { dev } from '$app/environment';
 	import { onMount } from 'svelte';
-	import { AdminApiError, getLatest } from '$lib/services/adminApi';
+	import { AdminApiError, getLatest, signInExpired } from '$lib/services/adminApi';
 	import type { LatestReport } from '$lib/types/admin';
 	import HealthTimeline from '$lib/components/admin/HealthTimeline.svelte';
 	import RunHistory from '$lib/components/admin/RunHistory.svelte';
@@ -14,12 +15,14 @@
 	let view = $state<View>('health');
 	let latest = $state<LatestReport | null>(null);
 	let error = $state<string | null>(null);
+	let unreachable = $state(false);
 	let loading = $state(true);
 
 	onMount(async () => {
 		try {
 			latest = (await getLatest()).latest;
 		} catch (e) {
+			unreachable = !(e instanceof AdminApiError);
 			error = e instanceof AdminApiError ? e.message : 'Could not reach the admin service.';
 		} finally {
 			loading = false;
@@ -53,24 +56,39 @@
 				— {latest.total_items.toLocaleString()} items, {latest.topics} topics.
 			{:else if loading}
 				Loading the current state…
-			{:else}
+			{:else if !error}
 				No published report found.
 			{/if}
 		</p>
 	</header>
 
-	{#if error}
+	{#if $signInExpired}
 		<div class="card border-l-4 border-l-trend-red" role="alert">
 			<h2 class="font-semibold text-trend-gray-800 dark:text-trend-gray-100">
-				The admin service is not responding
+				Your sign-in expired
+			</h2>
+			<p class="mt-1 text-sm text-trend-gray-600 dark:text-trend-gray-400">
+				Sign in again to continue. You will come back to this page.
+			</p>
+			<!-- Loading the page itself is what makes Access show its sign-in. -->
+			<button class="btn-primary text-sm mt-3" onclick={() => location.reload()}>Sign in</button>
+		</div>
+	{:else if error}
+		<div class="card border-l-4 border-l-trend-red" role="alert">
+			<h2 class="font-semibold text-trend-gray-800 dark:text-trend-gray-100">
+				{unreachable
+					? 'The admin service is not responding'
+					: 'The admin service returned an error'}
 			</h2>
 			<p class="mt-1 text-sm text-trend-gray-600 dark:text-trend-gray-400">{error}</p>
-			<p class="mt-3 text-sm text-trend-gray-600 dark:text-trend-gray-400">
-				In development, start it with:
-				<code class="block mt-1 text-xs bg-black/5 dark:bg-white/5 rounded px-2 py-1"
-					>./scripts/admin_dev.sh</code
-				>
-			</p>
+			{#if dev}
+				<p class="mt-3 text-sm text-trend-gray-600 dark:text-trend-gray-400">
+					Start it with:
+					<code class="block mt-1 text-xs bg-black/5 dark:bg-white/5 rounded px-2 py-1"
+						>./scripts/admin_dev.sh</code
+					>
+				</p>
+			{/if}
 		</div>
 	{:else}
 		{#if latest}

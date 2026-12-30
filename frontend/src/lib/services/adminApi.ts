@@ -1,3 +1,4 @@
+import { writable } from 'svelte/store';
 import type {
 	ActionSpec,
 	ActionStatus,
@@ -14,37 +15,40 @@ import type {
 
 /** Thrown for any non-OK response so callers can show the real reason. */
 export class AdminApiError extends Error {
-	constructor(
-		message: string,
-		readonly status: number
-	) {
+	readonly status: number;
+
+	constructor(message: string, status: number) {
 		super(message);
 		this.name = 'AdminApiError';
+		this.status = status;
 	}
 }
 
-async function get<T>(path: string): Promise<T> {
-	const response = await fetch(path, { credentials: 'same-origin' });
-	if (response.status === 401 || response.status === 403) {
-		throw new AdminApiError(
-			'Your Cloudflare Access session has expired. Reload to sign in again.',
-			response.status
-		);
+/** Set once any call finds the sign-in gone. The page then offers to sign in. */
+export const signInExpired = writable(false);
+
+async function request<T>(path: string, method = 'GET'): Promise<T> {
+	const response = await fetch(path, {
+		method,
+		credentials: 'same-origin',
+		// With this header Cloudflare Access answers an expired session with 401.
+		// Without it, it redirects to its login page, which fetch cannot follow.
+		// The admin service also refuses API calls that lack it.
+		headers: { 'X-Requested-With': 'XMLHttpRequest' }
+	});
+	if (response.status === 401) {
+		signInExpired.set(true);
+		throw new AdminApiError('Your sign-in expired.', 401);
 	}
 	if (!response.ok) {
-		throw new AdminApiError(`Request failed (${response.status})`, response.status);
+		const body = await response.json().catch(() => null);
+		throw new AdminApiError(body?.detail ?? `Request failed (${response.status})`, response.status);
 	}
 	return (await response.json()) as T;
 }
 
-async function post<T>(path: string): Promise<T> {
-	const response = await fetch(path, { method: 'POST', credentials: 'same-origin' });
-	const body = await response.json().catch(() => ({}));
-	if (!response.ok) {
-		throw new AdminApiError(body?.detail ?? `Request failed (${response.status})`, response.status);
-	}
-	return body as T;
-}
+const get = <T>(path: string) => request<T>(path);
+const post = <T>(path: string) => request<T>(path, 'POST');
 
 export const getLatest = () => get<{ latest: LatestReport | null }>('/api/dashboard/latest');
 export const getHealth = (days = 90) => get<HealthSeries>(`/api/dashboard/health?days=${days}`);
@@ -95,13 +99,5 @@ export const promotePreview = (jobId: string) =>
 		`/api/previews/${encodeURIComponent(jobId)}/promote`
 	);
 
-export const discardPreview = async (jobId: string): Promise<void> => {
-	const response = await fetch(`/api/previews/${encodeURIComponent(jobId)}`, {
-		method: 'DELETE',
-		credentials: 'same-origin'
-	});
-	if (!response.ok) {
-		const body = await response.json().catch(() => ({}));
-		throw new AdminApiError(body?.detail ?? 'Could not discard preview.', response.status);
-	}
-};
+export const discardPreview = (jobId: string) =>
+	request<{ discarded: boolean }>(`/api/previews/${encodeURIComponent(jobId)}`, 'DELETE');
