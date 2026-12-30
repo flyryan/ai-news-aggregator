@@ -44,13 +44,21 @@ SUMMARY = {
 }
 
 
-class PublishHeroTest(unittest.TestCase):
+class PublishCase(unittest.TestCase):
+    """A "GitHub", a "host" checkout and somebody else's clone ("other").
+
+    Also used by tests/publish_rerun_test.py.
+    """
+
+    script = folder = ""  # what runs, and the setting that says where its folders are
+    files = {}  # what is on main at the start
+
     def setUp(self):
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.env = {
             "PATH": os.environ["PATH"], "HOME": str(self.tmp), "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": str(self.tmp / "gitconfig"),
-            "REPO_DIR": str(self.tmp / "host"), "HEROES_ROOT": str(self.tmp / "heroes"),
+            "REPO_DIR": str(self.tmp / "host"), self.folder: str(self.tmp / "drafts"),
             "ALLOWED_SIGNERS": str(self.tmp / "allowed_signers"),
         }
         for name in ("trusted", "stranger"):
@@ -70,27 +78,11 @@ class PublishHeroTest(unittest.TestCase):
         self.other = self.tmp / "other"
         shutil.copytree(ROOT / "scripts", self.other / "scripts",
                         ignore=shutil.ignore_patterns("*.py", "__pycache__"))
-        self.write(self.other, {
-            f"{DAY}/hero.webp": LIVE, f"{DAY}/news.json": b"[1]",
-            f"{DAY}/summary.json": self.dump(SUMMARY), "web/data/index.json": b"{}",
-            ".gitignore": b"/logs/\n"})
+        self.write(self.other, {**self.files, ".gitignore": b"/logs/\n"})
         self.push_from_other("first report")
         self.git(self.tmp, "clone", "-q", str(self.remote), "host")
-
-        self.draft = self.tmp / "heroes" / DRAFT_ID
+        self.draft = self.tmp / "drafts" / DRAFT_ID
         self.draft.mkdir(parents=True)
-        (self.draft / "hero.webp").write_bytes(NEW)
-        (self.draft / "result.json").write_text(json.dumps({
-            "job": 7, "outcome": "ready", "sha256": sha(NEW),
-            "hero_image_prompt": f"Make ONLY this change: {INSTRUCTION}",
-            "hero_image_usage": {"cost_usd": 0.08, "model": "m2"}}))
-        self.ask()
-
-    # --- helpers ----------------------------------------------------------
-
-    def ask(self, draft=NEW, live=LIVE):
-        (self.draft / "publish.json").write_text(json.dumps({
-            "job": 12, "draft_sha256": sha(draft), "live_sha256": live and sha(live)}))
 
     @staticmethod
     def dump(data):
@@ -127,7 +119,7 @@ class PublishHeroTest(unittest.TestCase):
                               env=self.env, capture_output=True, check=True).stdout
 
     def publish(self, draft_id=DRAFT_ID):
-        return subprocess.run(["bash", str(ROOT / "scripts" / "publish_hero.sh"), draft_id],
+        return subprocess.run(["bash", str(ROOT / "scripts" / self.script), draft_id],
                               env=self.env, cwd=self.tmp, capture_output=True, text=True)
 
     def result(self):
@@ -141,6 +133,28 @@ class PublishHeroTest(unittest.TestCase):
         # The site is served from this checkout: it must be exactly as before.
         self.assertEqual(host_at or tip, self.git(self.host, "rev-parse", "HEAD"))
         self.assertEqual("", self.git(self.host, "status", "--porcelain"))
+
+
+class PublishHeroTest(PublishCase):
+    script, folder = "publish_hero.sh", "HEROES_ROOT"
+    files = {f"{DAY}/hero.webp": LIVE, f"{DAY}/news.json": b"[1]",
+             f"{DAY}/summary.json": PublishCase.dump(SUMMARY), "web/data/index.json": b"{}"}
+
+    def setUp(self):
+        super().setUp()
+        (self.draft / "hero.webp").write_bytes(NEW)
+        (self.draft / "result.json").write_text(json.dumps({
+            "job": 7, "outcome": "ready", "sha256": sha(NEW),
+            "hero_image_prompt": f"Make ONLY this change: {INSTRUCTION}",
+            "hero_image_usage": {"cost_usd": 0.08, "model": "m2"}}))
+        self.ask()
+
+    def ask(self, draft=NEW, live=LIVE):
+        (self.draft / "publish.json").write_text(json.dumps({
+            "job": 12, "draft_sha256": sha(draft), "live_sha256": live and sha(live)}))
+
+    def assert_nothing_published(self, done, reason, tip, host_at=None):
+        super().assert_nothing_published(done, reason, tip, host_at)
         self.assertTrue((self.draft / "hero.webp").exists(), "the draft is kept")
 
     # --- publishing -------------------------------------------------------
