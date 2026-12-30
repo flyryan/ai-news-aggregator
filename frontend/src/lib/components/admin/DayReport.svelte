@@ -78,7 +78,8 @@
 
 <div class="hero">
 	{#if day.hero_url}
-		<img src={day.hero_url} alt="Hero for {longDate(day.date)}" />
+		<!-- The size only reserves the space. The whole image is always shown. -->
+		<img src={day.hero_url} width="1280" height="548" alt="Hero for {longDate(day.date)}" />
 	{:else}
 		<p class="box none">This report has no hero.</p>
 	{/if}
@@ -131,8 +132,7 @@
 	.hero img {
 		display: block;
 		width: 100%;
-		height: 404px;
-		object-fit: cover;
+		height: auto;
 		border-radius: 12px;
 	}
 	.hero .none {
@@ -220,7 +220,6 @@
 			width: 100%;
 		}
 		.hero img {
-			height: auto;
 			border-radius: 10px;
 		}
 		.hero .btn {
