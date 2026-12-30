@@ -12,20 +12,24 @@ export const FIRST_EDITION = '2026-12-31';
 /** ...and this is the first day without it. */
 export const FIRST_DAY_WITHOUT = '2027-01-11';
 
-/** Where each month starts in the film, in seconds (the film's own cover uses these). */
+/**
+ * Where to open the film for each month, in seconds: on the month's first story.
+ * That is up to 5 seconds after the month begins, because a link opens on a still
+ * picture and the exact start often still shows the month before.
+ */
 export const MONTHS: readonly { short: string; name: string; start: number }[] = [
 	{ short: 'Jan', name: 'January', start: 84 },
-	{ short: 'Feb', name: 'February', start: 124 },
-	{ short: 'Mar', name: 'March', start: 163 },
-	{ short: 'Apr', name: 'April', start: 201 },
-	{ short: 'May', name: 'May', start: 270 },
-	{ short: 'Jun', name: 'June', start: 406 },
-	{ short: 'Jul', name: 'July', start: 530 },
-	{ short: 'Aug', name: 'August', start: 612 },
-	{ short: 'Sep', name: 'September', start: 705 },
-	{ short: 'Oct', name: 'October', start: 905 },
-	{ short: 'Nov', name: 'November', start: 1204 },
-	{ short: 'Dec', name: 'December', start: 1572 }
+	{ short: 'Feb', name: 'February', start: 125 },
+	{ short: 'Mar', name: 'March', start: 165 },
+	{ short: 'Apr', name: 'April', start: 206 },
+	{ short: 'May', name: 'May', start: 272 },
+	{ short: 'Jun', name: 'June', start: 408 },
+	{ short: 'Jul', name: 'July', start: 531 },
+	{ short: 'Aug', name: 'August', start: 613 },
+	{ short: 'Sep', name: 'September', start: 706 },
+	{ short: 'Oct', name: 'October', start: 907 },
+	{ short: 'Nov', name: 'November', start: 1206 },
+	{ short: 'Dec', name: 'December', start: 1573 }
 ];
 
 /** Today's date in US Eastern time, as YYYY-MM-DD: the site's editions are dated in it. */
