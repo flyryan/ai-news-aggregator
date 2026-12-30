@@ -1,8 +1,9 @@
 /**
  * The 2026 AI Year in Review promotion: when it shows, and what it links to.
  * It comes and goes by itself. After January 11, 2027, this file, its test,
- * YearInReview.svelte, the Navigation link and static/assets/year-in-review-2026
- * can be deleted.
+ * YearInReview.svelte, the Navigation link and year-in-review-2026 in both
+ * static/assets and web/assets can be deleted. (The live server mounts web/assets
+ * from git over the built copy, so the files have to be in both.)
  */
 
 export const FILM_URL = 'https://2026.aatf.ai/';

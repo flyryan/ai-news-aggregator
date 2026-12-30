@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import {
 	FILM_URL,
@@ -39,4 +40,15 @@ test('twelve months, in order, all before 32:12 where the final film shifts', ()
 	for (let i = 1; i < 12; i++) assert.ok(MONTHS[i].start > MONTHS[i - 1].start);
 	assert.ok(MONTHS[11].start < 32 * 60 + 12);
 	assert.equal(FILM_URL, 'https://2026.aatf.ai/');
+});
+
+test('the live server has the promotion files: it serves web/assets from git, not from the build', () => {
+	const built = new URL('../static/assets/year-in-review-2026/', import.meta.url);
+	const served = new URL('../../web/assets/year-in-review-2026/', import.meta.url);
+	const names = readdirSync(built).sort();
+	assert.ok(names.length > 0);
+	assert.deepEqual(readdirSync(served).sort(), names);
+	for (const name of names) {
+		assert.ok(readFileSync(new URL(name, built)).equals(readFileSync(new URL(name, served))), name);
+	}
 });
