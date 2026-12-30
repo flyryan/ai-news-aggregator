@@ -1,0 +1,44 @@
+<script lang="ts">
+	import { goto } from '$app/navigation';
+	import { page } from '$app/stores';
+	import HeroEditor from '$lib/components/admin/HeroEditor.svelte';
+	import { getLatest } from '$lib/services/adminApi';
+
+	const date = $derived($page.url.searchParams.get('date'));
+	let problem = $state<string | null>(null);
+
+	async function openLatest() {
+		problem = null;
+		try {
+			const { latest } = await getLatest();
+			if (latest) await goto(`/admin/hero?date=${latest.date}`, { replaceState: true });
+			else problem = 'There is no published report yet, so there is no hero to edit.';
+		} catch (e) {
+			problem = e instanceof Error ? e.message : 'The latest report could not be found.';
+		}
+	}
+
+	// Without a date (the Hero link in the header): the newest report.
+	$effect(() => {
+		if (!date) openLatest();
+	});
+</script>
+
+<svelte:head>
+	<title>Hero · AI News admin</title>
+	<meta name="robots" content="noindex, nofollow" />
+</svelte:head>
+
+{#if date}
+	{#key date}<HeroEditor {date} />{/key}
+{:else}
+	<div class="screen">
+		<h1>Hero</h1>
+		{#if problem}
+			<p role="alert" style="margin: 8px 0 14px">{problem}</p>
+			<button class="btn" onclick={openLatest}>Retry</button>
+		{:else}
+			<p class="s" role="status">Loading…</p>
+		{/if}
+	</div>
+{/if}

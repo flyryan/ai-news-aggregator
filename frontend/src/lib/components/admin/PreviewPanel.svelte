@@ -1,13 +1,12 @@
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onMount } from 'svelte';
+	import { goto } from '$app/navigation';
 	import {
-		createPreview,
 		discardPreview,
 		getActionLogs,
 		getActionStatus,
 		getPreviews,
-		promotePreview,
-		runAction
+		promotePreview
 	} from '$lib/services/adminApi';
 	import type { ActionStatus, PreviewJob } from '$lib/types/admin';
 
@@ -18,47 +17,18 @@
 	let newDate = $state('');
 	let confirmingPromote = $state<PreviewJob | null>(null);
 
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	let open = true;
-
 	async function refresh() {
-		clearTimeout(timer);
 		try {
 			previews = (await getPreviews()).previews;
 		} catch (e) {
 			error = e instanceof Error ? e.message : 'Could not load previews.';
 		}
-		// The service reads the job's own result, so keep asking until it ends.
-		if (open && previews.some((p) => p.state === 'making')) timer = setTimeout(refresh, 3000);
 	}
 
 	onMount(refresh);
-	onDestroy(() => {
-		open = false;
-		clearTimeout(timer);
-	});
 
-	const making = $derived(
-		previews.some((p) => p.kind === 'hero' && p.date === newDate && p.state === 'making')
-	);
-
-	async function startHero() {
-		error = null;
-		notice = null;
-		busy = 'create';
-		try {
-			await createPreview('hero', newDate);
-			// Generation runs as a host unit and writes into the preview tree. Its
-			// progress and result show in the list below.
-			await runAction('hero-regen', newDate);
-			await refresh();
-		} catch (e) {
-			error = e instanceof Error ? e.message : 'Could not start hero generation.';
-			await refresh();
-		} finally {
-			busy = null;
-		}
-	}
+	/** Without a date, the Hero screen opens the newest report. */
+	const editHero = () => goto(newDate ? `/admin/hero?date=${newDate}` : '/admin/hero');
 
 	// Publishing runs as a host unit (copy, signed commit, push); poll systemd
 	// for the terminal result rather than inferring success from silence.
@@ -142,14 +112,12 @@
 				class="ml-1 rounded border border-trend-gray-300 dark:border-trend-gray-600 bg-transparent px-1 py-0.5"
 			/>
 		</label>
-		<button class="btn-primary text-sm" disabled={!newDate || busy === 'create' || making} onclick={startHero}>
-			{busy === 'create' ? 'Starting…' : 'Regenerate hero'}
-		</button>
+		<button class="btn-primary text-sm" onclick={editHero}>Edit hero</button>
 	</div>
 
 	{#if previews.length === 0}
 		<p class="mt-4 text-sm text-trend-gray-500">
-			No previews yet. Regenerate a hero to create one.
+			No report previews. Hero drafts are on the Hero screen.
 		</p>
 	{:else}
 		<ul class="mt-4 divide-y divide-trend-gray-200 dark:divide-trend-gray-700">
@@ -164,7 +132,6 @@
 							{job.created_at.slice(0, 16).replace('T', ' ')} · {size(job.size_bytes)}
 						</span>
 						<div class="ml-auto flex gap-2">
-							{#if job.state === 'ready'}
 								<a
 									href={job.url}
 									target="_blank"
@@ -180,8 +147,6 @@
 								>
 									Publish
 								</button>
-							{/if}
-							{#if job.state !== 'making'}
 								<button
 									class="btn-secondary text-xs"
 									disabled={busy === job.job_id}
@@ -189,22 +154,10 @@
 								>
 									Discard
 								</button>
-							{/if}
 						</div>
 					</div>
 
-					{#if job.state === 'making'}
-						<p class="mt-1 text-sm text-trend-gray-600 dark:text-trend-gray-400" role="status">
-							Making a new image…
-						</p>
-					{:else if job.state !== 'ready'}
-						<p class="mt-1 text-sm text-trend-red" role="alert">
-							{job.state === 'failed' ? 'No draft was made.' : 'Result unknown.'}
-							{job.reason}
-						</p>
-					{/if}
-
-					{#if job.state === 'ready' && confirmingPromote?.job_id === job.job_id}
+					{#if confirmingPromote?.job_id === job.job_id}
 						<div class="confirm">
 							<p class="text-sm text-trend-gray-800 dark:text-trend-gray-100">
 								Publish the {job.kind} for {job.date}?

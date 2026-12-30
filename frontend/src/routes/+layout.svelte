@@ -15,6 +15,10 @@
 	import { initializeCharacterShortcuts } from '$lib/services/shortcuts';
 	import '../app.css';
 
+	// The admin panel has a header of its own and none of the public site's
+	// navigation (routes/admin/+layout.svelte).
+	$: isAdmin = /^\/admin(\/|$)/.test($page.url.pathname);
+
 	// Draft banner. Read on mount: the attribute lives on <body>, which is not
 	// available during SSR/prerender.
 	let showPreviewBanner = false;
@@ -104,17 +108,19 @@
 			{previewBannerLabel ?? 'This is unpublished content'} — not visible to readers.
 		</div>
 	{/if}
-	<Header />
-	<Navigation />
+	{#if !isAdmin}
+		<Header />
+		<Navigation />
+	{/if}
 
 	<!-- scroll-mt: the skip link must land <main> below the sticky navigation,
 	     the same 5rem the item cards keep. -->
 	<main id="main" tabindex="-1" bind:this={mainElement} class="flex-1 scroll-mt-20">
-		<YearInReview />
+		{#if !isAdmin}<YearInReview />{/if}
 		<slot />
 	</main>
 
-	<Footer />
+	{#if !isAdmin}<Footer />{/if}
 
 	<!-- One polite live region for the app; see $lib/stores/announcer. -->
 	<p class="sr-only" role="status" aria-live="polite">{$announcement}</p>

@@ -6,6 +6,8 @@ import type {
 	Balance,
 	CostRun,
 	HealthSeries,
+	HeroPage,
+	Job,
 	LatestReport,
 	PreviewJob,
 	RunJob,
@@ -27,28 +29,32 @@ export class AdminApiError extends Error {
 /** Set once any call finds the sign-in gone. The page then offers to sign in. */
 export const signInExpired = writable(false);
 
-async function request<T>(path: string, method = 'GET'): Promise<T> {
+async function request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
 	const response = await fetch(path, {
 		method,
 		credentials: 'same-origin',
 		// With this header Cloudflare Access answers an expired session with 401.
 		// Without it, it redirects to its login page, which fetch cannot follow.
 		// The admin service also refuses API calls that lack it.
-		headers: { 'X-Requested-With': 'XMLHttpRequest' }
+		headers: {
+			'X-Requested-With': 'XMLHttpRequest',
+			...(body === undefined ? {} : { 'Content-Type': 'application/json' })
+		},
+		body: body === undefined ? undefined : JSON.stringify(body)
 	});
 	if (response.status === 401) {
 		signInExpired.set(true);
 		throw new AdminApiError('Your sign-in expired.', 401);
 	}
 	if (!response.ok) {
-		const body = await response.json().catch(() => null);
-		throw new AdminApiError(body?.detail ?? `Request failed (${response.status})`, response.status);
+		const problem = await response.json().catch(() => null);
+		throw new AdminApiError(problem?.detail ?? `Request failed (${response.status})`, response.status);
 	}
 	return (await response.json()) as T;
 }
 
 const get = <T>(path: string) => request<T>(path);
-const post = <T>(path: string) => request<T>(path, 'POST');
+const post = <T>(path: string, body?: unknown) => request<T>(path, 'POST', body);
 
 export const getLatest = () => get<{ latest: LatestReport | null }>('/api/dashboard/latest');
 export const getHealth = (days = 90) => get<HealthSeries>(`/api/dashboard/health?days=${days}`);
@@ -89,9 +95,6 @@ export const dispatchPipeline = (targetDate?: string, commitOutputs = false) => 
 
 export const getPreviews = () => get<{ previews: PreviewJob[] }>('/api/previews');
 
-export const createPreview = (kind: 'hero' | 'report', date: string) =>
-	post<{ job_id: string }>(`/api/previews?kind=${kind}&date=${encodeURIComponent(date)}`);
-
 // Publishing is asynchronous: the service starts aatf-promote@<job>.service
 // and returns the unit; callers poll getActionStatus until it finishes.
 export const promotePreview = (jobId: string) =>
@@ -101,3 +104,34 @@ export const promotePreview = (jobId: string) =>
 
 export const discardPreview = (jobId: string) =>
 	request<{ discarded: boolean }>(`/api/previews/${encodeURIComponent(jobId)}`, 'DELETE');
+
+export const getRunningJobs = () => get<{ jobs: Job[] }>('/api/jobs?running=1');
+
+// Every hero call returns the whole screen as it is after the call.
+const hero = (date: string, path = '') => `/api/heroes/${encodeURIComponent(date)}${path}`;
+
+export const getHero = (date: string) => get<HeroPage>(hero(date));
+
+export const makeHeroDraft = (
+	date: string,
+	draft: { mode: 'edit' | 'new'; instructions: string; start_from: string }
+) => post<HeroPage>(hero(date, '/drafts'), draft);
+
+export const discardHeroDraft = (date: string, number: number) =>
+	request<HeroPage>(hero(date, `/drafts/${number}`), 'DELETE');
+
+/** Still wanted next to a live hero that changed after the draft was made. */
+export const keepHeroDraft = (date: string, number: number, liveSha: string) =>
+	post<HeroPage>(hero(date, `/drafts/${number}/keep`), { live_sha256: liveSha });
+
+/** Names both images that were on the screen; the service refuses any others. */
+export const publishHeroDraft = (
+	date: string,
+	number: number,
+	draftSha: string,
+	liveSha: string | null
+) =>
+	post<HeroPage>(hero(date, `/drafts/${number}/publish`), {
+		draft_sha256: draftSha,
+		live_sha256: liveSha
+	});

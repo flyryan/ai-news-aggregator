@@ -127,15 +127,11 @@ export interface AuditEntry {
 
 export interface PreviewJob {
 	job_id: string;
-	kind: 'hero' | 'report';
+	kind: 'report';
 	date: string;
 	created_at: string;
 	size_bytes: number;
 	url: string;
-	/** Only "ready" is a draft that can be viewed or published. */
-	state: 'making' | 'ready' | 'failed' | 'unknown';
-	/** Why there is no draft. Empty unless failed or unknown. */
-	reason: string;
 }
 
 export interface SourceFeed {
@@ -161,4 +157,80 @@ export interface SourceDayDetail {
 	report_url: string | null;
 	replay_url: string | null;
 	note: string | null;
+}
+
+/** What a draft was made from. */
+export type HeroStart =
+	| { kind: 'live' }
+	| { kind: 'draft'; number: number }
+	| { kind: 'version'; commit: string };
+
+export interface HeroOrigin {
+	url: string;
+	made_by: 'pipeline' | 'panel' | 'other' | 'unknown';
+	made_at: string | null;
+	subject: string;
+}
+
+export interface HeroDraft {
+	id: string;
+	date: string;
+	number: number;
+	/** "edit" changed an image; "new" generated one. */
+	mode: 'edit' | 'new';
+	instructions: string;
+	/** Null for a new image. */
+	start: HeroStart | null;
+	created_at: string;
+	sha256: string;
+	/** Share of the starting image that changed, 0 to 1. Null for a new image. */
+	changed: number | null;
+	url: string;
+	highlight_url: string | null;
+	/** The report with this draft in place. */
+	page_url: string;
+	is_live: boolean;
+	/** The live hero is no longer the one this draft was compared with. */
+	live_changed: boolean;
+}
+
+export interface HeroAttempt {
+	job: number;
+	state: 'making' | 'failed' | 'unknown';
+	reason: string;
+	elapsed: number;
+	number: number;
+	mode: 'edit' | 'new';
+	instructions: string;
+	start_from: string;
+}
+
+export interface HeroPublish {
+	job: number;
+	number: number;
+	/** "live" only after the public site returned the new image. */
+	state: 'saving' | 'deploying' | 'live' | 'replaced' | 'failed' | 'unknown';
+	reason: string;
+	elapsed: number;
+}
+
+export interface HeroPage {
+	date: string;
+	report: boolean;
+	live: (HeroOrigin & { sha256: string }) | null;
+	/** Earlier published heroes of this date. Null when they cannot be read. */
+	versions: (HeroOrigin & { commit: string })[] | null;
+	drafts: HeroDraft[];
+	/** The last request for a draft, while it runs or if it made none. */
+	attempt: HeroAttempt | null;
+	publish: HeroPublish | null;
+	checked_at: string;
+}
+
+export interface Job {
+	id: number | null;
+	action: string;
+	target: string | null;
+	started_at: string | null;
+	state: string;
 }

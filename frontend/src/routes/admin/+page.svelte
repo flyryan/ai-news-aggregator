@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { dev } from '$app/environment';
 	import { onMount } from 'svelte';
-	import { AdminApiError, getLatest, signInExpired } from '$lib/services/adminApi';
+	import { AdminApiError, getLatest } from '$lib/services/adminApi';
 	import type { LatestReport } from '$lib/types/admin';
 	import HealthTimeline from '$lib/components/admin/HealthTimeline.svelte';
 	import RunHistory from '$lib/components/admin/RunHistory.svelte';
@@ -43,7 +43,8 @@
 	<meta name="robots" content="noindex, nofollow" />
 </svelte:head>
 
-<div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+<!-- pb-24: the bottom tabs cover the end of the page on a phone. -->
+<div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 pb-24 md:pb-8">
 	<header class="mb-6">
 		<p class="eyebrow">Operations</p>
 		<h1 class="text-2xl sm:text-3xl font-bold text-trend-gray-800 dark:text-trend-gray-100">
@@ -62,18 +63,7 @@
 		</p>
 	</header>
 
-	{#if $signInExpired}
-		<div class="card border-l-4 border-l-trend-red" role="alert">
-			<h2 class="font-semibold text-trend-gray-800 dark:text-trend-gray-100">
-				Your sign-in expired
-			</h2>
-			<p class="mt-1 text-sm text-trend-gray-600 dark:text-trend-gray-400">
-				Sign in again to continue. You will come back to this page.
-			</p>
-			<!-- Loading the page itself is what makes Access show its sign-in. -->
-			<button class="btn-primary text-sm mt-3" onclick={() => location.reload()}>Sign in</button>
-		</div>
-	{:else if error}
+	{#if error}
 		<div class="card border-l-4 border-l-trend-red" role="alert">
 			<h2 class="font-semibold text-trend-gray-800 dark:text-trend-gray-100">
 				{unreachable
