@@ -62,6 +62,8 @@
 		if (draft && !draft.is_live) return `draft:${draft.number}`;
 		return 'live';
 	});
+	/** Only the public site's answer makes a published picture "Live". */
+	const liveName = $derived(publish?.state === 'deploying' ? 'Going live' : 'Live');
 	const canPublish = $derived(!!draft && !draft.is_live && !draft.live_changed);
 	const name = $derived(draft ? `Draft ${draft.number}` : 'Draft');
 
@@ -96,7 +98,11 @@
 		try {
 			const page = await getHero(date);
 			if (read !== reads) return; // something newer was asked for meanwhile
-			if (!hero && page.attempt && !instructions) instructions = editText(page);
+			if (!hero && page.attempt?.mode === 'edit') {
+				// Try again after a reload repeats the same request.
+				instructions ||= page.attempt.instructions;
+				if (exists(page, page.attempt.start_from)) picked = page.attempt.start_from;
+			}
 			show(page);
 		} catch (e) {
 			if (read !== reads) return;
@@ -115,9 +121,11 @@
 		if (open && waiting) timer = setTimeout(load, POLL_MS);
 	}
 
-	/** The instruction of a request that is running or failed, for the field. */
-	const editText = (page: HeroPage) =>
-		page.attempt?.mode === 'edit' ? page.attempt.instructions : '';
+	/** Whether an image to start from is still there. */
+	const exists = (page: HeroPage, from: string) =>
+		from === 'live' ||
+		page.drafts.some((d) => !d.is_live && from === `draft:${d.number}`) ||
+		!!page.versions?.some((v) => from === `version:${v.commit}`);
 
 	// A sign-in reloads the page; keep what was typed.
 	const kept = () => `hero-instructions-${date}`;
@@ -366,9 +374,9 @@
 
 		<div class="c2" class:single={!attempt && !draft}>
 			<section class="left">
-				<div class="title"><h2>Live</h2></div>
+				<div class="title"><h2>{liveName}</h2></div>
 				{#if hero.live}
-					<img class="im" src={hero.live.url} alt="Live hero for {longDate(date)}" />
+					<img class="im" src={hero.live.url} alt="{liveName}: hero for {longDate(date)}" />
 				{:else}
 					<div class="box slot"><p>This date has no hero yet.</p></div>
 				{/if}
@@ -378,7 +386,7 @@
 				<div class="title row sp">
 					<h2>
 						{draft && view === 'changes' && draft.highlight_url ? changedText(draft) : name}
-						{#if draft?.is_live}<span class="ok">is live</span>{/if}
+						{#if draft?.is_live && !publishing}<span class="ok">is live</span>{/if}
 					</h2>
 					{#if draft?.highlight_url}
 						<div class="seg on-wide">
@@ -428,7 +436,7 @@
 					<p class="phone-only under">{changedText(draft)}.</p>
 				{:else}
 					<div class="box slot">
-						<h2>No draft yet</h2>
+						<h2>{hero.drafts.length ? 'No draft to review' : 'No draft yet'}</h2>
 						<p>Say what should change and make a draft. It shows up here, next to the live hero.</p>
 					</div>
 				{/if}
@@ -471,17 +479,17 @@
 
 			<section>
 				<h2 class="from">Start from</h2>
-				{#each hero.drafts as d (d.id)}
+				{#each hero.drafts.filter((d) => !d.is_live) as d (d.id)}
 					{@render option(
 						`draft:${d.number}`,
-						`Draft ${d.number}${d.is_live ? ', live' : ''}`,
+						`Draft ${d.number}`,
 						madeFrom(d),
 						d.url,
 						d.number
 					)}
 				{/each}
 				{#if hero.live}
-					{@render option('live', 'Live', originText(hero.live, date), hero.live.url)}
+					{@render option('live', liveName, originText(hero.live, date), hero.live.url)}
 				{/if}
 				{#each hero.versions ?? [] as v (v.commit)}
 					{@render option(`version:${v.commit}`, 'Earlier version', originText(v, date), v.url)}
@@ -772,9 +780,12 @@
 			grid-template-columns: 1fr;
 		}
 		.changed {
-			flex-wrap: wrap;
+			display: grid;
+			grid-template-columns: auto 1fr;
+			align-items: start;
 		}
 		.changed .row {
+			grid-column: 1 / -1;
 			margin-left: 0;
 		}
 	}
