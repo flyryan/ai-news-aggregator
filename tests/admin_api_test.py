@@ -122,6 +122,96 @@ class RequestChecksTest(AdminApiCase):
         self.assertEqual((200, "<body >panel"), (response.status_code, response.text))
 
 
+class HeroDraftTest(AdminApiCase):
+    """A draft exists only when the hero unit succeeded and changed the image."""
+
+    UNIT = f"aatf-hero-regen@{DATE}.service"
+    PERMISSION_ERROR = "[Errno 13] Permission denied: 'hero.webp'"
+
+    def setUp(self):
+        super().setUp()
+        self.client.headers.update({**SIGNED_IN, **AJAX, "Origin": ORIGIN})
+        self.unit = self.enterContext(patch.object(self.app.state.runner, "status"))
+        self.unit_is("inactive", "success", 0)
+        self.logs = self.enterContext(patch.object(self.app.state.runner, "logs", return_value=[
+            "2026-01-02 03:00:00,000 - INFO - Generating new hero image...",
+            f"2026-01-02 03:00:51,000 - ERROR - Hero image failed: {self.PERMISSION_ERROR}",
+            "2026-01-02 03:00:51,001 - ERROR - Hero image generation failed",
+        ]))
+        self.create()
+
+    def create(self):
+        response = self.client.post(f"/api/previews?kind=hero&date={DATE}")
+        self.assertEqual(200, response.status_code)
+
+    def unit_is(self, active, result, code, finished=True):
+        self.unit.return_value = ActionStatus(self.UNIT, active, result, code, finished, "abc123")
+
+    def write_draft(self, image=b"new hero"):
+        web = self.app.state.previews.web_dir(f"hero-{DATE}")
+        (web / "data" / DATE / "hero.webp").write_bytes(image)
+
+    def draft(self):
+        [draft] = self.client.get("/api/previews").json()["previews"]
+        return draft
+
+    def publish(self):
+        return self.client.post(f"/api/previews/hero-{DATE}/promote")
+
+    def assert_not_offered(self, state, reason=""):
+        draft = self.draft()
+        self.assertEqual(state, draft["state"])
+        self.assertIn(reason, draft["reason"])
+        self.assertEqual(409, self.publish().status_code)
+        self.start.assert_not_called()
+
+    def test_a_new_image_from_a_successful_run_can_be_published(self):
+        self.write_draft()
+        self.assertEqual(("ready", ""), (self.draft()["state"], self.draft()["reason"]))
+        self.assertEqual(200, self.publish().status_code)
+        self.start.assert_called_once_with("promote", "operator@example.com", arg=f"hero-{DATE}")
+        self.unit.assert_called_with(self.UNIT)
+
+    def test_a_failed_run_gives_its_reason(self):
+        self.unit_is("failed", "exit-code", 1)
+        self.assert_not_offered("failed", self.PERMISSION_ERROR)
+        self.assertEqual("abc123", self.logs.call_args.kwargs["invocation"])
+
+    def test_a_failed_run_is_not_a_draft_even_if_it_left_an_image(self):
+        self.write_draft()
+        self.unit_is("failed", "timeout", 15)
+        self.assert_not_offered("failed")
+
+    def test_a_running_job_is_not_a_draft_yet(self):
+        self.write_draft()
+        self.unit_is("activating", "success", 0, finished=False)
+        self.assert_not_offered("making")
+
+    def test_the_unchanged_live_hero_is_not_a_draft(self):
+        self.assert_not_offered("failed", "No new image")
+
+    def test_an_image_that_is_already_live_is_not_a_draft(self):
+        self.write_draft()
+        (self.live / "hero.webp").write_bytes(b"new hero")
+        self.assert_not_offered("failed", "No new image")
+
+    def test_the_seeded_image_is_not_a_draft_after_the_live_one_changes(self):
+        (self.live / "hero.webp").write_bytes(b"made by a later run")
+        self.assert_not_offered("failed", "No new image")
+
+    def test_an_unreadable_result_is_not_a_success(self):
+        self.write_draft()
+        self.unit_is("unknown", "unknown", None, finished=False)
+        self.assert_not_offered("unknown", "could not be read")
+
+    def test_a_first_hero_can_be_published(self):
+        (self.live / "hero.webp").unlink()
+        self.create()
+        self.assert_not_offered("failed", "No new image")
+        self.write_draft()
+        self.assertEqual("ready", self.draft()["state"])
+
+
 class DevOriginTest(AdminApiCase):
     env = {"ADMIN_ORIGIN": "http://localhost:5173, http://127.0.0.1:8200/"}
 

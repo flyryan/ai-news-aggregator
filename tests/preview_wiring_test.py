@@ -21,7 +21,9 @@ and therefore must be pinned equal.
   python3 -m unittest tests.preview_wiring_test -v
 """
 
+import os
 import re
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -36,7 +38,7 @@ WRAPPER = REPO_ROOT / "deploy" / "aatf-admin-trigger"
 SUDOERS = REPO_ROOT / "deploy" / "aatf-admin.sudoers"
 
 
-def _manager(tmp: str):
+def _manager(tmp: str, repo: Path = REPO_ROOT):
     from admin_service.config import AdminSettings
     from admin_service.preview import PreviewManager
     from admin_service.store import AdminStore
@@ -49,7 +51,7 @@ def _manager(tmp: str):
         host="127.0.0.1",
         port=8200,
         state_db=Path(tmp) / "admin.sqlite3",
-        repo_dir=REPO_ROOT,
+        repo_dir=repo,
         site_dir=Path(tmp) / "site",
         github_token="",
         github_repo="example/example",
@@ -97,6 +99,33 @@ class JobIdMatchesHeroUnitTest(unittest.TestCase):
                 "create() must replace an existing draft, not accumulate stale "
                 "files a later promote would publish",
             )
+
+
+class DraftPermissionsTest(unittest.TestCase):
+    """The service (aatfadmin) seeds a draft; the hero unit (ubuntu, a member
+    of the aatfadmin group) replaces files in it. Report files are 0644."""
+
+    def test_seeded_files_and_folders_are_group_writable(self):
+        date = "2026-01-02"
+        old_umask = os.umask(0o022)  # the unit sets 0002; do not depend on it
+        self.addCleanup(os.umask, old_umask)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            live = repo / "web" / "data" / date
+            live.mkdir(parents=True)
+            for path in (live / "summary.json", live / "hero.webp", live.parent / "index.json"):
+                path.write_text("{}")
+                path.chmod(0o644)
+            manager = _manager(tmp, repo)
+            preview = manager.create("hero", date)
+            manager.seed_from_live(preview.job_id, date)
+
+            draft = list(preview.path.rglob("*"))
+            self.assertIn("hero.webp", [p.name for p in draft])
+            for path in [preview.path, *draft]:
+                with self.subTest(path.name):
+                    self.assertTrue(path.stat().st_mode & stat.S_IWGRP, oct(path.stat().st_mode))
+            self.assertEqual(0o644, stat.S_IMODE((live / "hero.webp").stat().st_mode))
 
 
 class AllowlistLockstepTest(unittest.TestCase):

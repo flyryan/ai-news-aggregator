@@ -86,6 +86,7 @@ class ActionStatus:
     result: str            # success | exit-code | timeout | oom-kill | signal | ...
     exit_code: int | None
     finished: bool
+    invocation_id: str = ""  # names this run of the unit in the journal
 
     @property
     def succeeded(self) -> bool:
@@ -141,6 +142,8 @@ class ActionRunner:
                     "--property=ActiveState",
                     "--property=Result",
                     "--property=ExecMainStatus",
+                    "--property=Job",
+                    "--property=InvocationID",
                 ],
                 capture_output=True, text=True, timeout=15, check=False,
             )
@@ -165,11 +168,15 @@ class ActionRunner:
             active_state=active_state,
             result=fields.get("Result", "unknown"),
             exit_code=exit_code,
-            finished=active_state in ("inactive", "failed"),
+            # A start that is still queued has a Job, and the unit reads as
+            # inactive with the default result "success" until it begins.
+            finished=active_state in ("inactive", "failed")
+            and fields.get("Job", "") in ("", "0"),
+            invocation_id=fields.get("InvocationID", ""),
         )
 
-    def logs(self, unit: str, lines: int = 200) -> list[str]:
-        """Recent journal output for a unit.
+    def logs(self, unit: str, lines: int = 200, *, invocation: str = "") -> list[str]:
+        """Recent journal output for a unit, or for one run of it.
 
         Requires membership in systemd-journal; no sudo. Returns a single
         explanatory line rather than raising if the journal is unreadable --
@@ -178,9 +185,10 @@ class ActionRunner:
         if shutil.which("journalctl") is None:
             return ["journalctl unavailable on this host (expected in local dev)"]
 
+        source = [f"_SYSTEMD_INVOCATION_ID={invocation}"] if invocation else ["-u", unit]
         try:
             completed = subprocess.run(
-                ["journalctl", "-u", unit, "-n", str(max(1, min(lines, 2000))),
+                ["journalctl", *source, "-n", str(max(1, min(lines, 2000))),
                  "--no-pager", "--output=cat"],
                 capture_output=True, text=True, timeout=20, check=False,
             )

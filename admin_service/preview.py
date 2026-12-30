@@ -15,6 +15,7 @@ only creates, lists, serves, and reaps.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 from dataclasses import dataclass
@@ -56,6 +57,10 @@ def _is_iso_date(value: str) -> bool:
         return True
     except (ValueError, TypeError):
         return False
+
+
+def _sha256(path: Path) -> str | None:
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
 
 
 @dataclass(frozen=True)
@@ -146,12 +151,34 @@ class PreviewManager:
         for name in PUBLISHABLE:
             source = live / name
             if source.is_file():
-                shutil.copy2(source, target / name)
+                shutil.copyfile(source, target / name)
 
         # index.json makes the preview navigable the same way the live site is.
         live_index = self._settings.repo_dir / "web" / "data" / "index.json"
         if live_index.is_file():
-            shutil.copy2(live_index, self.web_dir(job_id) / "data" / "index.json")
+            shutil.copyfile(live_index, self.web_dir(job_id) / "data" / "index.json")
+
+        job_dir = self._job_dir(job_id)
+        meta_path = job_dir / "meta.json"
+        meta = json.loads(meta_path.read_text())
+        meta["seed_hero_sha256"] = _sha256(target / "hero.webp")
+        meta_path.write_text(json.dumps(meta, indent=2))
+
+        # The hero unit runs as another user in this directory's group and
+        # replaces files here, so the whole draft must be group-writable.
+        for path in (job_dir, *job_dir.rglob("*")):
+            path.chmod(path.stat().st_mode | 0o020)
+
+    def has_new_hero(self, job_id: str) -> bool:
+        """True when the draft's image is neither the one it started from nor
+        the one that is live now."""
+        job_dir = self._job_dir(job_id)
+        meta = json.loads((job_dir / "meta.json").read_text())
+        day = Path("web") / "data" / meta["date"] / "hero.webp"
+        image = _sha256(job_dir / day)
+        return image is not None and image not in (
+            meta.get("seed_hero_sha256"), _sha256(self._settings.repo_dir / day)
+        )
 
     def list(self) -> list[Preview]:
         previews = []

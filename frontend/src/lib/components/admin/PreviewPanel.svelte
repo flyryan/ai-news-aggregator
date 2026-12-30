@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import {
 		createPreview,
 		discardPreview,
@@ -18,15 +18,29 @@
 	let newDate = $state('');
 	let confirmingPromote = $state<PreviewJob | null>(null);
 
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let open = true;
+
 	async function refresh() {
+		clearTimeout(timer);
 		try {
 			previews = (await getPreviews()).previews;
 		} catch (e) {
 			error = e instanceof Error ? e.message : 'Could not load previews.';
 		}
+		// The service reads the job's own result, so keep asking until it ends.
+		if (open && previews.some((p) => p.state === 'making')) timer = setTimeout(refresh, 3000);
 	}
 
 	onMount(refresh);
+	onDestroy(() => {
+		open = false;
+		clearTimeout(timer);
+	});
+
+	const making = $derived(
+		previews.some((p) => p.kind === 'hero' && p.date === newDate && p.state === 'making')
+	);
 
 	async function startHero() {
 		error = null;
@@ -34,9 +48,9 @@
 		busy = 'create';
 		try {
 			await createPreview('hero', newDate);
-			// Generation runs as a host unit and writes into the preview tree.
+			// Generation runs as a host unit and writes into the preview tree. Its
+			// progress and result show in the list below.
 			await runAction('hero-regen', newDate);
-			notice = `Generating a hero for ${newDate}. Refresh in a minute to view it.`;
 			await refresh();
 		} catch (e) {
 			error = e instanceof Error ? e.message : 'Could not start hero generation.';
@@ -128,7 +142,7 @@
 				class="ml-1 rounded border border-trend-gray-300 dark:border-trend-gray-600 bg-transparent px-1 py-0.5"
 			/>
 		</label>
-		<button class="btn-primary text-sm" disabled={!newDate || busy === 'create'} onclick={startHero}>
+		<button class="btn-primary text-sm" disabled={!newDate || busy === 'create' || making} onclick={startHero}>
 			{busy === 'create' ? 'Starting…' : 'Regenerate hero'}
 		</button>
 	</div>
@@ -150,32 +164,47 @@
 							{job.created_at.slice(0, 16).replace('T', ' ')} · {size(job.size_bytes)}
 						</span>
 						<div class="ml-auto flex gap-2">
-							<a
-								href={job.url}
-								target="_blank"
-								rel="noopener noreferrer"
-								class="btn-secondary text-xs"
-							>
-								View
-							</a>
-							<button
-								class="btn-primary text-xs"
-								disabled={busy === job.job_id}
-								onclick={() => (confirmingPromote = job)}
-							>
-								Publish
-							</button>
-							<button
-								class="btn-secondary text-xs"
-								disabled={busy === job.job_id}
-								onclick={() => discard(job)}
-							>
-								Discard
-							</button>
+							{#if job.state === 'ready'}
+								<a
+									href={job.url}
+									target="_blank"
+									rel="noopener noreferrer"
+									class="btn-secondary text-xs"
+								>
+									View
+								</a>
+								<button
+									class="btn-primary text-xs"
+									disabled={busy === job.job_id}
+									onclick={() => (confirmingPromote = job)}
+								>
+									Publish
+								</button>
+							{/if}
+							{#if job.state !== 'making'}
+								<button
+									class="btn-secondary text-xs"
+									disabled={busy === job.job_id}
+									onclick={() => discard(job)}
+								>
+									Discard
+								</button>
+							{/if}
 						</div>
 					</div>
 
-					{#if confirmingPromote?.job_id === job.job_id}
+					{#if job.state === 'making'}
+						<p class="mt-1 text-sm text-trend-gray-600 dark:text-trend-gray-400" role="status">
+							Making a new image…
+						</p>
+					{:else if job.state !== 'ready'}
+						<p class="mt-1 text-sm text-trend-red" role="alert">
+							{job.state === 'failed' ? 'No draft was made.' : 'Result unknown.'}
+							{job.reason}
+						</p>
+					{/if}
+
+					{#if job.state === 'ready' && confirmingPromote?.job_id === job.job_id}
 						<div class="confirm">
 							<p class="text-sm text-trend-gray-800 dark:text-trend-gray-100">
 								Publish the {job.kind} for {job.date}?

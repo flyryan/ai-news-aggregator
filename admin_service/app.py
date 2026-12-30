@@ -25,13 +25,13 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from .actions import ACTIONS, ActionError, ActionRunner
+from .actions import ACTIONS, ActionError, ActionRunner, ActionStatus
 from .auth import CF_JWT_HEADER, AccessVerifier, AuthError, NotAuthorized, Principal
 from .balances import fetch_balances
 from .config import AdminSettings
 from .dashboard import cost_series, health_series, latest_report, source_day_detail
 from .github import GitHubClient, GitHubError
-from .preview import PreviewError, PreviewManager
+from .preview import Preview, PreviewError, PreviewManager
 from .store import AdminStore
 
 logger = logging.getLogger("admin_service")
@@ -362,9 +362,37 @@ def create_app(
 
     # --- previews -----------------------------------------------------------
 
+    def _failure_reason(state: ActionStatus) -> str:
+        """The first error the run logged, or its last words if it logged none."""
+        lines = [
+            line for line in runner.logs(state.unit, invocation=state.invocation_id) if line
+        ]
+        errors = [line.split(" - ERROR - ", 1)[1] for line in lines if " - ERROR - " in line]
+        return (errors[:1] or lines[-1:] or [f"The job ended with: {state.result}."])[0][:500]
+
+    def _describe(preview: Preview) -> dict:
+        """A preview with whether it can be used: making, ready, failed or unknown.
+
+        A hero draft starts as a copy of the live day, so an image being there
+        says nothing. It is ready only when the unit that makes it succeeded
+        and the image is a new one.
+        """
+        state, reason = "ready", ""
+        if preview.kind == "hero":
+            job = runner.status(ACTIONS["hero-regen"].unit.format(arg=preview.date))
+            if job.active_state == "unknown":
+                state, reason = "unknown", "The result of the image job could not be read."
+            elif not job.finished:
+                state = "making"
+            elif not job.succeeded:
+                state, reason = "failed", _failure_reason(job)
+            elif not previews.has_new_hero(preview.job_id):
+                state, reason = "failed", "No new image was made. This is still the live hero."
+        return {**preview.to_dict(), "state": state, "reason": reason}
+
     @app.get("/api/previews")
     def list_previews(principal: Principal = Depends(require_principal)) -> dict:
-        return {"previews": [p.to_dict() for p in previews.list()]}
+        return {"previews": [_describe(p) for p in previews.list()]}
 
     @app.post("/api/previews")
     def create_preview(
@@ -392,6 +420,11 @@ def create_app(
             files = previews.publishable_files(job_id)
         except PreviewError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        draft = _describe(previews.get(job_id))
+        if draft["state"] != "ready":
+            detail = draft["reason"] or "The image is still being made."
+            store.record_action(principal.email, "preview-promote", job_id, "refused", detail)
+            raise HTTPException(status_code=409, detail=detail)
         if not files:
             store.record_action(
                 principal.email, "preview-promote", job_id, "refused",

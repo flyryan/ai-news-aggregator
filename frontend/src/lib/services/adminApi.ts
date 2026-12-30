@@ -90,7 +90,7 @@ export const dispatchPipeline = (targetDate?: string, commitOutputs = false) => 
 export const getPreviews = () => get<{ previews: PreviewJob[] }>('/api/previews');
 
 export const createPreview = (kind: 'hero' | 'report', date: string) =>
-	post<PreviewJob>(`/api/previews?kind=${kind}&date=${encodeURIComponent(date)}`);
+	post<{ job_id: string }>(`/api/previews?kind=${kind}&date=${encodeURIComponent(date)}`);
 
 // Publishing is asynchronous: the service starts aatf-promote@<job>.service
 // and returns the unit; callers poll getActionStatus until it finishes.

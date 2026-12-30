@@ -132,6 +132,10 @@ export interface PreviewJob {
 	created_at: string;
 	size_bytes: number;
 	url: string;
+	/** Only "ready" is a draft that can be viewed or published. */
+	state: 'making' | 'ready' | 'failed' | 'unknown';
+	/** Why there is no draft. Empty unless failed or unknown. */
+	reason: string;
 }
 
 export interface SourceFeed {

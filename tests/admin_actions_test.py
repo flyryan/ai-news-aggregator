@@ -28,6 +28,7 @@ import re
 import subprocess
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WRAPPER = REPO_ROOT / "deploy" / "aatf-admin-trigger"
@@ -138,6 +139,32 @@ class WrapperTest(unittest.TestCase):
                     expected, result.returncode,
                     f"{args} should exit {expected}, got {result.returncode}",
                 )
+
+
+class UnitStatusTest(unittest.TestCase):
+    """What systemd says about a unit, as the panel reports it."""
+
+    def status(self, **properties):
+        from admin_service.actions import ActionRunner
+
+        output = "".join(f"{key}={value}\n" for key, value in properties.items())
+        with patch("admin_service.actions.subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, output, "")
+            return ActionRunner(store=None).status("some.service")
+
+    def test_a_queued_start_is_not_a_success(self):
+        # Right after `systemctl start --no-block` a unit can still read as
+        # inactive with the default result "success".
+        queued = self.status(ActiveState="inactive", Result="success", ExecMainStatus=0, Job=4711)
+        self.assertEqual((False, False), (queued.finished, queued.succeeded))
+
+    def test_terminal_states(self):
+        done = self.status(ActiveState="inactive", Result="success", ExecMainStatus=0, Job="")
+        self.assertEqual((True, True), (done.finished, done.succeeded))
+        failed = self.status(ActiveState="failed", Result="exit-code", ExecMainStatus=1, Job="",
+                             InvocationID="0123abcd")
+        self.assertEqual((True, False), (failed.finished, failed.succeeded))
+        self.assertEqual("0123abcd", failed.invocation_id)
 
 
 class UnitsTest(unittest.TestCase):
