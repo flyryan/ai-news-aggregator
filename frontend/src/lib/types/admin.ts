@@ -69,6 +69,8 @@ export interface AttentionItem {
 	text: string;
 	level: 'warn' | 'bad';
 	links: { label: string; href: string; external: boolean }[];
+	/** The date that a re-run could repair. */
+	rerun: string | null;
 }
 
 export interface Balance {
@@ -103,6 +105,8 @@ export interface RunState {
 	step: string | null;
 	started_at: string | null;
 	html_url: string | null;
+	/** Which report the run makes. Null when GitHub does not say. */
+	report_date: string | null;
 	typical_seconds: number | null;
 	attention: AttentionItem[];
 	error: string | null;
@@ -160,11 +164,11 @@ export interface WorkflowRun {
 	html_url: string;
 	run_attempt: number;
 	duration_seconds: number;
-	/** The ET calendar date the run nominally reports on. */
+	/** The report the run was for. Null when nothing says so. */
 	report_date: string | null;
-	/** Whether web/data/<report_date>/summary.json exists. */
-	published: boolean;
-	/** Total LLM cost from that date's replay index, when one exists. */
+	/** The report commit that this run pushed. */
+	commit: string | null;
+	/** What this run cost. Null when it is not known. */
 	cost_usd: number | null;
 	/** false = a schedule-gate no-op, not a real pipeline run. */
 	did_real_work: boolean;
@@ -224,15 +228,6 @@ export interface AuditEntry {
 	detail: string;
 }
 
-export interface PreviewJob {
-	job_id: string;
-	kind: 'report';
-	date: string;
-	created_at: string;
-	size_bytes: number;
-	url: string;
-}
-
 /** What a draft was made from. */
 export type HeroStart =
 	| { kind: 'live' }
@@ -241,7 +236,7 @@ export type HeroStart =
 
 export interface HeroOrigin {
 	url: string;
-	made_by: 'pipeline' | 'panel' | 'other' | 'unknown';
+	made_by: 'pipeline' | 'panel' | 'rerun' | 'other' | 'unknown';
 	made_at: string | null;
 	subject: string;
 }
@@ -305,6 +300,106 @@ export interface Job {
 	id: number | null;
 	action: string;
 	target: string | null;
+	/** The re-run that a hero draft is for. */
+	inputs?: { review?: string };
 	started_at: string | null;
 	state: string;
+}
+
+/** One re-run, from the queue to its end. */
+export interface Rerun {
+	id: number;
+	/** "2026-12-29-001" */
+	name: string;
+	date: string;
+	state:
+		| 'waiting'
+		| 'starting'
+		| 'running'
+		| 'fetching'
+		| 'ready'
+		| 'saving'
+		| 'deploying'
+		| 'unknown'
+		| 'live'
+		| 'replaced'
+		| 'discarded'
+		| 'removed'
+		| 'expired'
+		| 'failed'
+		| 'invalid';
+	/** Why it waits, or why it ended. */
+	reason: string | null;
+	asked_at: string;
+	by: string;
+	run_id: number | null;
+	html_url: string | null;
+	/** GitHub's own word for the state of the run. */
+	on_github: string | null;
+	phase: 'preparing' | 'working' | 'finishing' | null;
+	began: string | null;
+	ended: string | null;
+	seconds: number | null;
+	cost_usd: number | null;
+}
+
+export interface RerunOffer {
+	date: string;
+	/** What runs or waits before it, as "Dec 29". */
+	ahead: string[];
+	/** Why it would not start right away. */
+	hold: string | null;
+	error: string | null;
+	/** Whether the date has a report now. */
+	live: boolean;
+	costs: { runs: number; newest: boolean; low: number; high: number } | null;
+	reddit: { daily: string | null; left: string | null };
+}
+
+export interface DayRun {
+	id: number;
+	began: string;
+	/** Null: started on GitHub by hand. */
+	by: 'schedule' | 'watchdog' | 'panel' | null;
+	result: Rerun['state'] | 'queued' | 'cancelled' | 'published' | 'unpublished' | 'publishing';
+	/** Sources without anything, or with too little. Null when it is unknown. */
+	missing: { without: string[]; little: string[] } | null;
+	seconds: number | null;
+	cost_usd: number | null;
+	html_url: string;
+}
+
+export interface DayRuns {
+	rerun: Rerun | null;
+	runs: DayRun[];
+	usual_seconds: [number, number] | null;
+	error: string | null;
+}
+
+type ReviewSource = Pick<SourcePart, 'count' | 'status' | 'reasons'>;
+
+export interface Review extends Rerun {
+	/** Why the last attempt to publish it did not work. */
+	publish_error: string | null;
+	/** Null once there is nothing to compare any more. */
+	report: {
+		id: string;
+		live_id: string;
+		live_changed: boolean;
+		sources: { name: string; label: string; live: ReviewSource | null; new: ReviewSource }[];
+		live: {
+			published_at: string | null;
+			hero_url: string | null;
+			items: number | null;
+			stories: string[];
+		} | null;
+		new: {
+			items: number | null;
+			problems: string[];
+			stories: string[];
+			hero_url: string | null;
+			hero_edited: boolean;
+		};
+		page_url: string;
+	} | null;
 }

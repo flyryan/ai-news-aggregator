@@ -6,11 +6,14 @@ import type {
 	Balance,
 	CostRun,
 	DayList,
+	DayRuns,
 	HeroPage,
 	Job,
 	LatestReport,
-	PreviewJob,
 	ReportDay,
+	Rerun,
+	RerunOffer,
+	Review,
 	RunJob,
 	RunState,
 	SourceDay,
@@ -101,34 +104,48 @@ export const getActionLogs = (unit: string, lines = 200) =>
 		`/api/actions/logs/${encodeURIComponent(unit)}?lines=${lines}`
 	);
 
-export const dispatchPipeline = (targetDate?: string, commitOutputs = false) => {
-	const params = new URLSearchParams({ commit_outputs: String(commitOutputs) });
-	if (targetDate) params.set('target_date', targetDate);
-	return post<{ dispatched: boolean }>(`/api/pipeline/dispatch?${params}`);
-};
-
-export const getPreviews = () => get<{ previews: PreviewJob[] }>('/api/previews');
-
-// Publishing is asynchronous: the service starts aatf-promote@<job>.service
-// and returns the unit; callers poll getActionStatus until it finishes.
-export const promotePreview = (jobId: string) =>
-	post<{ started: boolean; unit: string; files: string[] }>(
-		`/api/previews/${encodeURIComponent(jobId)}/promote`
-	);
-
-export const discardPreview = (jobId: string) =>
-	request<{ discarded: boolean }>(`/api/previews/${encodeURIComponent(jobId)}`, 'DELETE');
-
 export const getRunningJobs = () => get<{ jobs: Job[] }>('/api/jobs?running=1');
 
-// Every hero call returns the whole screen as it is after the call.
+// --- re-runs. Every change returns what is there after it.
+
+type Queue = { queue: Rerun[] };
+const day = (date: string, path: string) => `/api/days/${encodeURIComponent(date)}${path}`;
+
+export const getQueue = () => get<Queue>('/api/queue');
+export const getRerunOffer = (date: string) => get<RerunOffer>(day(date, '/rerun'));
+export const askForRerun = (date: string) => post<Queue>(day(date, '/rerun'));
+export const getDayRuns = (date: string) => get<DayRuns>(day(date, '/runs'));
+/** Takes a waiting entry out of the queue, or a failed one off the screen. */
+export const removeRerun = (id: number) => request<Queue>(`/api/queue/${id}`, 'DELETE');
+
+export const getReview = (id: number) => get<Review>(`/api/reviews/${id}`);
+export const discardReview = (id: number) => request<Review>(`/api/reviews/${id}`, 'DELETE');
+/** Names both reports that were on the screen; the service refuses any others. */
+export const publishReview = (id: number, reportId: string, liveId: string) =>
+	post<Review>(`/api/reviews/${id}/publish`, { report_id: reportId, live_id: liveId });
+/** Still wanted next to a live report that changed after the run started. */
+export const keepReview = (id: number, liveId: string) =>
+	post<Review>(`/api/reviews/${id}/keep`, { live_id: liveId });
+/** Back to the hero that the run made. */
+export const undoReviewHero = (id: number) =>
+	request<Review>(`/api/reviews/${id}/hero`, 'DELETE');
+
+// --- heroes. Every call returns the whole screen as it is after the call.
+// `review` names the re-run whose report the hero is for, if it is not the live one.
+
 const hero = (date: string, path = '') => `/api/heroes/${encodeURIComponent(date)}${path}`;
 
-export const getHero = (date: string) => get<HeroPage>(hero(date));
+export const getHero = (date: string, review: string | null = null) =>
+	get<HeroPage>(hero(date, review ? `?review=${encodeURIComponent(review)}` : ''));
 
 export const makeHeroDraft = (
 	date: string,
-	draft: { mode: 'edit' | 'new'; instructions: string; start_from: string }
+	draft: {
+		mode: 'edit' | 'new';
+		instructions: string;
+		start_from: string;
+		review: string | null;
+	}
 ) => post<HeroPage>(hero(date, '/drafts'), draft);
 
 export const discardHeroDraft = (date: string, number: number) =>
@@ -137,6 +154,10 @@ export const discardHeroDraft = (date: string, number: number) =>
 /** Still wanted next to a live hero that changed after the draft was made. */
 export const keepHeroDraft = (date: string, number: number, liveSha: string) =>
 	post<HeroPage>(hero(date, `/drafts/${number}/keep`), { live_sha256: liveSha });
+
+/** Put a draft into the re-run's report, which stays unpublished. */
+export const useHeroDraft = (date: string, number: number, draftSha: string) =>
+	post<HeroPage>(hero(date, `/drafts/${number}/use`), { draft_sha256: draftSha });
 
 /** Names both images that were on the screen; the service refuses any others. */
 export const publishHeroDraft = (

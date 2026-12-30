@@ -2,12 +2,14 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import Icon from '$lib/components/admin/Icon.svelte';
+	import Steps from '$lib/components/admin/Steps.svelte';
 	import {
 		discardHeroDraft,
 		getHero,
 		keepHeroDraft,
 		makeHeroDraft,
-		publishHeroDraft
+		publishHeroDraft,
+		useHeroDraft
 	} from '$lib/services/adminApi';
 	import {
 		changedText,
@@ -19,11 +21,13 @@
 		publishSteps,
 		shortDate
 	} from '$lib/services/heroView';
-	import { checkedAt, refreshJobs } from '$lib/stores/adminStatus';
+	import { reviewUrl } from '$lib/services/rerunView';
+	import { checkedAt, queue, refreshJobs } from '$lib/stores/adminStatus';
 	import type { HeroDraft, HeroPage } from '$lib/types/admin';
 
-	/** The parent makes a new editor for another date. */
-	let { date }: { date: string } = $props();
+	/** The parent makes a new editor for another date. `review` names the re-run whose
+	 * new report the hero is for, instead of the live one. */
+	let { date, review = null }: { date: string; review?: string | null } = $props();
 
 	const POLL_MS = 3000;
 
@@ -63,8 +67,14 @@
 		return 'live';
 	});
 	/** Only the public site's answer makes a published picture "Live". */
-	const liveName = $derived(publish?.state === 'deploying' ? 'Going live' : 'Live');
-	const canPublish = $derived(!!draft && !draft.is_live && !draft.live_changed);
+	const liveName = $derived(
+		review ? 'New report' : publish?.state === 'deploying' ? 'Going live' : 'Live'
+	);
+	const canPublish = $derived(!!draft && !draft.is_live && (!!review || !draft.live_changed));
+	const back = $derived.by(() => {
+		const rerun = $queue?.find((r) => r.name === review);
+		return rerun ? reviewUrl(rerun) : `/admin/days?date=${date}`;
+	});
 	const name = $derived(draft ? `Draft ${draft.number}` : 'Draft');
 
 	// --- reading -----------------------------------------------------------
@@ -96,7 +106,7 @@
 		clearTimeout(timer);
 		const read = ++reads;
 		try {
-			const page = await getHero(date);
+			const page = await getHero(date, review);
 			if (read !== reads) return; // something newer was asked for meanwhile
 			if (!hero && page.attempt?.mode === 'edit') {
 				// Try again after a reload repeats the same request.
@@ -128,7 +138,7 @@
 		!!page.versions?.some((v) => from === `version:${v.commit}`);
 
 	// A sign-in reloads the page; keep what was typed.
-	const kept = () => `hero-instructions-${date}`;
+	const kept = () => `hero-instructions-${review ?? date}`;
 	onMount(() => {
 		instructions = sessionStorage.getItem(kept()) ?? '';
 		load();
@@ -161,7 +171,7 @@
 	function make(mode: 'edit' | 'new', text: string, from: string) {
 		setAside = null;
 		view = 'draft';
-		return change(() => makeHeroDraft(date, { mode, instructions: text, start_from: from }));
+		return change(() => makeHeroDraft(date, { mode, instructions: text, start_from: from, review }));
 	}
 
 	const edit = () => make('edit', instructions, start);
@@ -189,6 +199,14 @@
 		const live = hero.live?.sha256 ?? null;
 		chosenDraft = number;
 		change(() => publishHeroDraft(date, number, sha256, live));
+	}
+
+	/** Nothing goes live with this, and the review can undo it. */
+	async function use() {
+		if (!draft) return;
+		const { number, sha256 } = draft;
+		await change(() => useHeroDraft(date, number, sha256));
+		if (!actionError) await goto(back);
 	}
 
 	function discard() {
@@ -237,11 +255,15 @@
 			See it on the page <span class="wide"><Icon name="external" size={14} /></span>
 		</button>
 	{/if}
-	<button
-		class="btn pri"
-		disabled={busy || !canPublish || publishing}
-		onclick={() => publishDialog?.showModal()}>Publish hero</button
-	>
+	{#if review}
+		<button class="btn pri" disabled={busy || !canPublish} onclick={use}>Use this hero</button>
+	{:else}
+		<button
+			class="btn pri"
+			disabled={busy || !canPublish || publishing}
+			onclick={() => publishDialog?.showModal()}>Publish hero</button
+		>
+	{/if}
 {/snippet}
 
 {#snippet dateField()}
@@ -267,16 +289,22 @@
 {/snippet}
 
 <div class="screen" data-view={view}>
+	{#if review}<p class="back"><a class="lnk" href={back}>Back to the review</a></p>{/if}
 	<div class="row sp head">
 		<div>
-			<h1>Hero for {longDate(date)}</h1>
-			<p class="lead">
-				Changes only the picture. <span class="wide">The report is not re-run.</span> Nothing is live
-				until you publish.
-			</p>
+			{#if review}
+				<h1>Hero for the new {longDate(date)}</h1>
+				<p class="lead">Changes only the picture. Nothing is live until you publish the new report.</p>
+			{:else}
+				<h1>Hero for {longDate(date)}</h1>
+				<p class="lead">
+					Changes only the picture. <span class="wide">The report is not re-run.</span> Nothing is live
+					until you publish.
+				</p>
+			{/if}
 		</div>
 		<div class="row">
-			<div class="on-wide">{@render dateField()}</div>
+			{#if !review}<div class="on-wide">{@render dateField()}</div>{/if}
 			{#if hero?.report}<div class="row on-wide">{@render actions()}</div>{/if}
 		</div>
 	</div>
@@ -313,24 +341,16 @@
 		</section>
 	{:else}
 		{#if publish && (publishing || (publish.state === 'live' && publish.job === watched))}
-			<ol class="box steps" role="status" aria-label="Publishing Draft {publish.number}">
-				{#each publishSteps(publish) as step (step.name)}
-					<li class={step.state}>
-						<span class={step.state === 'done' ? 'ok' : ''}
-							><Icon
-								name={step.state === 'done' ? 'check' : step.state === 'now' ? 'spinner' : 'clock'}
-							/></span
-						>
-						<div>
-							<b>{step.name}</b><br />
-							<small
-								>{step.note}{step.state === 'now' ? `, ${elapsed(publish.elapsed)} so far` : ''}.
-								{step.state === 'now' ? publish.reason : ''}</small
-							>
-						</div>
-					</li>
-				{/each}
-			</ol>
+			<Steps
+				label="Publishing Draft {publish.number}"
+				steps={publishSteps(publish).map((step) => ({
+					...step,
+					note:
+						step.state === 'now'
+							? `${step.note}, ${elapsed(publish.elapsed)} so far. ${publish.reason}`
+							: `${step.note}.`
+				}))}
+			/>
 		{:else if publish?.state === 'failed'}
 			<p class="note red" role="alert">
 				<Icon name="failed" />
@@ -342,7 +362,7 @@
 			</p>
 		{/if}
 
-		{#if draft?.live_changed && !publishing}
+		{#if draft?.live_changed && !publishing && !review}
 			<div class="note amb changed" role="alert">
 				<Icon name="warning" />
 				<span
@@ -362,7 +382,7 @@
 
 		{#if attempt || draft}
 			<div class="seg phone-seg">
-				<button aria-pressed={view === 'live'} onclick={() => (view = 'live')}>Live</button>
+				<button aria-pressed={view === 'live'} onclick={() => (view = 'live')}>{review ? 'Now' : 'Live'}</button>
 				<button aria-pressed={view === 'draft'} onclick={() => (view = 'draft')}>Draft</button>
 				{#if draft?.highlight_url}
 					<button aria-pressed={view === 'changes'} onclick={() => (view = 'changes')}
@@ -386,7 +406,7 @@
 				<div class="title row sp">
 					<h2>
 						{draft && view === 'changes' && draft.highlight_url ? changedText(draft) : name}
-						{#if draft?.is_live && !publishing}<span class="ok">is live</span>{/if}
+						{#if draft?.is_live && !publishing}<span class="ok">{review ? 'is in the new report' : 'is live'}</span>{/if}
 					</h2>
 					{#if draft?.highlight_url}
 						<div class="seg on-wide">
@@ -437,7 +457,7 @@
 				{:else}
 					<div class="box slot">
 						<h2>{hero.drafts.length ? 'No draft to review' : 'No draft yet'}</h2>
-						<p>Say what should change and make a draft. It shows up here, next to the live hero.</p>
+						<p>Say what should change and make a draft. It shows up here, next to the {review ? "new report's" : 'live'} hero.</p>
 					</div>
 				{/if}
 			</section>
@@ -501,10 +521,12 @@
 		</div>
 	{/if}
 
-	<div class="phone-only another">
-		<b>Another date</b>
-		{@render dateField()}
-	</div>
+	{#if !review}
+		<div class="phone-only another">
+			<b>Another date</b>
+			{@render dateField()}
+		</div>
+	{/if}
 
 	<dialog bind:this={publishDialog} aria-labelledby="publish-title">
 		<h1 id="publish-title">Publish hero for {longDate(date)}?</h1>
@@ -523,7 +545,7 @@
 
 	<dialog bind:this={discardDialog} aria-labelledby="discard-title">
 		<h1 id="discard-title">Discard {name}?</h1>
-		<p class="dialog-text">{name} is deleted. The live hero does not change.</p>
+		<p class="dialog-text">{name} is deleted. The {review ? "new report's" : 'live'} hero does not change.</p>
 		<div class="row end">
 			<button class="btn" onclick={() => discardDialog?.close()}>Cancel</button>
 			<button class="btn pri" onclick={discard}>Discard {name}</button>
@@ -547,6 +569,9 @@
 </div>
 
 <style>
+	.back {
+		margin-bottom: 8px;
+	}
 	.lead {
 		margin-top: 3px;
 		color: var(--mut);
@@ -594,25 +619,6 @@
 	}
 	.changed .row {
 		margin-left: auto;
-	}
-
-	.steps {
-		display: grid;
-		grid-template-columns: repeat(3, 1fr);
-		gap: 14px;
-		margin-top: 14px;
-		padding: 16px 20px;
-	}
-	.steps li {
-		display: flex;
-		gap: 12px;
-	}
-	.steps li > span {
-		padding-top: 3px;
-	}
-	.steps .next b,
-	.steps .next > span {
-		color: var(--mut);
 	}
 
 	.c2,
@@ -775,9 +781,6 @@
 		.phone-actions :global(.pri) {
 			flex: 1 0 100%;
 			order: 0;
-		}
-		.steps {
-			grid-template-columns: 1fr;
 		}
 		.changed {
 			display: grid;

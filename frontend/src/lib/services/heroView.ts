@@ -54,6 +54,7 @@ export function changedText(draft: HeroDraft): string {
 
 /** Who published a hero, and when. */
 export function originText(hero: HeroOrigin, date: string): string {
+	if (hero.made_by === 'rerun') return "The new report's hero as it is now";
 	if (!hero.made_at || hero.made_by === 'unknown') return 'Its history could not be read';
 	const day = easternDay(new Date(hero.made_at));
 	const time = easternTime(hero.made_at);
@@ -95,7 +96,10 @@ const JOBS: Record<string, string> = {
 export function jobText(job: Job, now = new Date()): { text: string; href: string | null } {
 	const text = JOBS[job.action] ?? job.action;
 	const date = job.target?.match(/^\d{4}-\d{2}-\d{2}/)?.[0];
-	return date
-		? { text: `${text} for ${shortDate(date, now)}`, href: `/admin/hero?date=${date}` }
-		: { text, href: null };
+	if (!date) return { text, href: null };
+	const review = job.inputs?.review ? `&review=${job.inputs.review}` : '';
+	return {
+		text: `${text} for ${review ? 'the new ' : ''}${shortDate(date, now)}`,
+		href: `/admin/hero?date=${date}${review}`
+	};
 }

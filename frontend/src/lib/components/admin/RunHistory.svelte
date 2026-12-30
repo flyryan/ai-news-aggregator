@@ -158,7 +158,7 @@
 						{#if run.run_attempt > 1}
 							<span class="chip warn">attempt {run.run_attempt}</span>
 						{/if}
-						{#if run.published}
+						{#if run.commit}
 							<span class="chip ok">published</span>
 						{/if}
 						<span class="ml-auto flex items-center gap-3">
@@ -199,7 +199,7 @@
 								<a class="link" href={run.html_url} target="_blank" rel="noopener noreferrer">
 									GitHub run ↗
 								</a>
-								{#if run.published && run.report_date}
+								{#if run.commit && run.report_date}
 									<a class="link" href={`/?date=${run.report_date}`} target="_blank" rel="noopener noreferrer">
 										Report →
 									</a>

@@ -253,8 +253,9 @@ class Reports:
             digests = dict(sorted({**self._digests(), date: digest}.items()))
             return self._judge(digests, only=date, folders={date: folder})[date]
 
-    def missing_at(self, date: str, commit: str) -> list[str] | None:
-        """Which sources failed or were low in the report of one commit. None: unknown."""
+    def missing_at(self, date: str, commit: str) -> dict[str, list[str]] | None:
+        """Which sources brought nothing ("without") or too little ("little") to
+        the report of one commit. None: unknown."""
         if (date, commit) not in self._past:
             try:
                 summary = json.loads(self._git(
@@ -263,9 +264,11 @@ class Reports:
                     digests = dict(sorted(
                         {**self._digests(), date: self._digest(date, summary)}.items()))
                     day = self._judge(digests, only=date)[date]
-                self._past[date, commit] = [
-                    SOURCE_NAMES[name] for name, source in day["sources"].items()
-                    if source["status"] in ("failed", "low")]
+                wrong = {name: source["count"] for name, source in day["sources"].items()
+                         if source["status"] in ("failed", "low")}
+                self._past[date, commit] = {
+                    "without": [SOURCE_NAMES[name] for name, count in wrong.items() if not count],
+                    "little": [SOURCE_NAMES[name] for name, count in wrong.items() if count]}
             except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
                 return None
         return self._past[date, commit]

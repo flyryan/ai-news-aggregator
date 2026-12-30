@@ -309,8 +309,8 @@ class QueueTest(RerunCase):
         self.github.runs[0]["status"] = "in_progress"
         self.advance()
         [row] = self.queue()
-        self.assertEqual((None, "in_progress", "Run pipeline"),
-                         (row["reason"], row["on_github"], row["step"]))
+        self.assertEqual((None, "in_progress", "working"),
+                         (row["reason"], row["on_github"], row["phase"]))
 
     def test_only_a_person_can_ask(self):
         principal = type("P", (), {"email": "bot", "subject": "b", "kind": "service"})()
@@ -642,7 +642,7 @@ class RunsOfADateTest(RerunCase):
     def test_what_the_dialog_says(self):
         self.finished()
         offer = self.call("GET", f"/api/days/{OTHER}/rerun")
-        self.assertEqual(({"runs": 1, "low": 1.25, "high": 1.25}, [], False),
+        self.assertEqual(({"runs": 1, "newest": True, "low": 1.25, "high": 1.25}, [], False),
                          (offer["costs"], offer["ahead"], offer["live"]))
         self.ask(OTHER)
         self.assertEqual(["Jan 3"], self.call("GET", f"/api/days/{TODAY}/rerun")["ahead"])

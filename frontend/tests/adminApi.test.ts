@@ -16,7 +16,7 @@ function answer(status: number, body: unknown = {}) {
 const calls: [string, string, () => Promise<unknown>][] = [
 	['read', 'GET', () => api.getLatest()],
 	['change', 'POST', () => api.runAction('git-sync')],
-	['delete', 'DELETE', () => api.discardPreview('report-2026-01-02')]
+	['delete', 'DELETE', () => api.discardReview(7)]
 ];
 
 beforeEach(() => api.signInExpired.set(false));
@@ -53,7 +53,7 @@ for (const [name, method, call] of calls) {
 test('typed text is sent as JSON in the body and never in the address', async () => {
 	answer(200, {});
 	const typed = 'Remove "the" box & #1?\n';
-	await api.makeHeroDraft('2026-01-02', { mode: 'edit', instructions: typed, start_from: 'live' });
+	await api.makeHeroDraft('2026-01-02', { mode: 'edit', instructions: typed, start_from: 'live', review: null });
 	assert.equal(sent[0].path, '/api/heroes/2026-01-02/drafts');
 	assert.equal(new Headers(sent[0].init.headers).get('Content-Type'), 'application/json');
 	assert.equal(JSON.parse(sent[0].init.body as string).instructions, typed);
@@ -67,4 +67,24 @@ test('publishing names the two images that were on the screen', async () => {
 		draft_sha256: 'draft-sha',
 		live_sha256: 'live-sha'
 	});
+});
+
+test('publishing a re-run names the two reports that were on the screen', async () => {
+	answer(200, {});
+	await api.publishReview(7, 'new-id', 'live-id');
+	assert.equal(sent[0].path, '/api/reviews/7/publish');
+	assert.deepEqual(JSON.parse(sent[0].init.body as string), {
+		report_id: 'new-id',
+		live_id: 'live-id'
+	});
+});
+
+test("a hero for a re-run's report is asked for by the re-run's name", async () => {
+	answer(200, {});
+	await api.getHero('2026-01-02', '2026-01-02-001');
+	await api.getHero('2026-01-02');
+	assert.deepEqual(
+		sent.map((request) => request.path),
+		['/api/heroes/2026-01-02?review=2026-01-02-001', '/api/heroes/2026-01-02']
+	);
 });

@@ -62,6 +62,7 @@ ENDED_BADLY = ("failed", "invalid", "expired", "replaced")
 RUN_LIMIT = timedelta(minutes=120)
 SWEEPS_END = 10
 ARTIFACT = "report-for-review"
+PIPELINE_STEP = "Run pipeline"
 SCRIPT = "scripts/rerun_report.py"
 
 _GATE = "PIPELINE COMPLETED WITH MISSING CRITICAL CONTENT"
@@ -143,10 +144,12 @@ class Reruns(HostJobs):
         """What the dialog says before a re-run is asked for."""
         now = _now()
         ahead = [short(e["date"]) for e in self._store.reruns(UNFINISHED)]
-        costs, hold, error = [], None, None
+        costs, newest, hold, error = [], False, None, None
         try:
             runs = self._runs.newest(100)
             costs = [run["cost_usd"] for run in runs if run["cost_usd"] is not None][:7]
+            real = [run for run in runs if run["status"] == "completed" and run["did_real_work"]]
+            newest = all(run["cost_usd"] is not None for run in real[:7])
             if not ahead:
                 hold = self._hold(now, runs, [r for r in runs if r["status"] != "completed"])
         except GitHubError as exc:
@@ -155,7 +158,9 @@ class Reruns(HostJobs):
         return {
             "date": date, "ahead": ahead, "hold": hold, "error": error,
             "live": (self._day(date) / "summary.json").is_file(),
-            "costs": {"runs": len(costs), "low": min(costs), "high": max(costs)} if costs else None,
+            # newest: these are the last runs, with none in between whose cost is unknown
+            "costs": {"runs": len(costs), "newest": newest, "low": min(costs), "high": max(costs)}
+            if costs else None,
             "reddit": {"daily": reddit["daily_text"], "left": reddit["text"]},
         }
 
@@ -273,11 +278,9 @@ class Reruns(HostJobs):
             run = self._github.run(entry["run_id"])
             self._set(entry, began=run["created_at"], html_url=run["html_url"], reason=None)
             if run["status"] != "completed":
-                step = next((step["name"] for job in self._github.run_jobs(run["id"])
-                             for step in job["steps"] if step["status"] == "in_progress"), None)
-                self._set(entry, on_github=run["status"], step=step)
+                self._set(entry, on_github=run["status"], phase=self._phase(run["id"]))
                 return
-            self._set(entry, ended=run["updated_at"], step=None)
+            self._set(entry, ended=run["updated_at"], phase="finishing")
             if run["conclusion"] == "cancelled":
                 self._end(entry, "failed", "cancelled", "The run was cancelled on GitHub.")
             elif run["conclusion"] != "success":
@@ -286,6 +289,13 @@ class Reruns(HostJobs):
                 self._set(entry, "fetching")
         if entry["state"] == "fetching":
             self._fetch(entry)
+
+    def _phase(self, run_id: int) -> str:
+        """GitHub sees the pipeline as one step, so it can tell no more than this."""
+        steps = {step["name"]: step["status"] for job in self._github.run_jobs(run_id)
+                 for step in job["steps"]}
+        return {"in_progress": "working", "completed": "finishing"}.get(
+            steps.get(PIPELINE_STEP, ""), "preparing")
 
     def _run_failed(self, entry: dict[str, Any]) -> None:
         """Say why. The pipeline ends its log with the reason."""
@@ -385,10 +395,10 @@ class Reruns(HostJobs):
             state, reason = self._publishing(entry)
         began, ended = moment(entry.get("began")), moment(entry.get("ended"))
         return {
-            "id": entry["job"], "date": entry["date"], "state": state, "reason": reason or None,
+            "id": entry["job"], "name": entry["name"], "date": entry["date"], "state": state, "reason": reason or None,
             "asked_at": entry["asked_at"], "by": entry["principal"],
             "run_id": entry.get("run_id"), "html_url": entry.get("html_url"),
-            "on_github": entry.get("on_github"), "step": entry.get("step"),
+            "on_github": entry.get("on_github"), "phase": entry.get("phase"),
             "began": entry.get("began"), "ended": entry.get("ended"),
             "seconds": int((ended - began).total_seconds()) if began and ended else None,
             "cost_usd": entry.get("cost_usd"),

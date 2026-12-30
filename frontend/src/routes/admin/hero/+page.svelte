@@ -5,6 +5,8 @@
 	import { getLatest } from '$lib/services/adminApi';
 
 	const date = $derived($page.url.searchParams.get('date'));
+	/** The re-run whose new report the hero is for. */
+	const review = $derived($page.url.searchParams.get('review'));
 	let problem = $state<string | null>(null);
 
 	async function openLatest() {
@@ -30,7 +32,7 @@
 </svelte:head>
 
 {#if date}
-	{#key date}<HeroEditor {date} />{/key}
+	{#key `${date} ${review}`}<HeroEditor {date} {review} />{/key}
 {:else}
 	<div class="screen">
 		<h1>Hero</h1>

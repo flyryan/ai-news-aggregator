@@ -3,10 +3,13 @@
 	import Block from '$lib/components/admin/Block.svelte';
 	import DayReport from '$lib/components/admin/DayReport.svelte';
 	import Icon from '$lib/components/admin/Icon.svelte';
+	import QueueList from '$lib/components/admin/QueueList.svelte';
+	import RecentDays from '$lib/components/admin/RecentDays.svelte';
+	import RerunButton from '$lib/components/admin/RerunButton.svelte';
 	import { getRunState, getToday, readBalances } from '$lib/services/adminApi';
 	import { easternTime, shortDate } from '$lib/services/heroView';
 	import { Loader, keepFresh } from '$lib/services/loader.svelte';
-	import { allClear, recentDate, recentState, todayNotice } from '$lib/services/reportView';
+	import { allClear, todayNotice } from '$lib/services/reportView';
 	import type { AttentionItem, Balance, TodayScreen } from '$lib/types/admin';
 
 	const today = new Loader(getToday);
@@ -18,6 +21,11 @@
 	const items = $derived([...(run.data?.attention ?? []), ...(today.data?.attention ?? [])]);
 	/** What GitHub says is unknown until it answered, and when it did not. */
 	const runUnread = $derived(!!run.error || run.data?.state === 'unknown');
+
+	/** Whether the daily run, or one that the watchdog started, makes this report now. */
+	const made = (date: string) =>
+		(run.data?.state === 'running' || run.data?.state === 'queued') &&
+		run.data.report_date === date;
 
 	const tones: Record<Balance['state'], string> = {
 		ok: '',
@@ -65,6 +73,9 @@
 					{#if link.external}<Icon name="external" size={14} />{/if}
 				</a>
 			{/each}
+			{#if item.rerun && !made(item.rerun)}
+				<RerunButton date={item.rerun} />
+			{/if}
 		</div>
 	</div>
 {/snippet}
@@ -116,6 +127,11 @@
 					{#if screen.day}
 						<DayReport day={screen.day}>
 							{#snippet notice()}{@render runNotice(screen)}{/snippet}
+							{#snippet actions()}
+								{#if screen.day && !made(screen.day.date)}
+									<RerunButton date={screen.day.date} header primary={screen.day.level !== 'good'} />
+								{/if}
+							{/snippet}
 						</DayReport>
 					{:else}
 						<h1>No report yet</h1>
@@ -129,6 +145,7 @@
 						<h2 class:quiet={items.length > 0}>Needs attention</h2>
 						{@render attention(screen)}
 					</section>
+					<QueueList />
 					<section>
 						<h2>Balances</h2>
 						{#each screen.balances as balance (balance.vendor)}
@@ -151,27 +168,10 @@
 					</section>
 					<section>
 						<h2>Recent days</h2>
-						{#each screen.recent as row (row.date)}
-							{@const state = recentState(row)}
-							<svelte:element
-								this={row.state === 'live' ? 'a' : 'div'}
-								class="d"
-								href={row.state === 'live' ? `/admin/days?date=${row.date}` : undefined}
-							>
-								{#if row.hero_url}<img src={row.hero_url} alt="" loading="lazy" />{:else}<i></i>{/if}
-								<span>
-									<b>{recentDate(row.date)}</b><br />
-									<small class="tone {state.tone}">{state.text}</small>
-								</span>
-								<span class="s">{row.items?.toLocaleString('en-US') ?? ''}</span>
-							</svelte:element>
-						{:else}
-							<p class="s">There are no earlier reports.</p>
-						{/each}
-						<p class="all"><a class="lnk" href="/admin/days">All days</a></p>
+						<RecentDays days={screen.recent} />
 					</section>
 					<!-- Until Activity and System replace the earlier page. -->
-					<p><a class="lnk" href="/admin/tools">Runs, cost, previews and actions</a></p>
+					<p><a class="lnk" href="/admin/tools">Runs, cost and actions</a></p>
 				</aside>
 			</div>
 		{/snippet}
@@ -188,7 +188,7 @@
 		margin-top: 6px;
 		font-size: 14px;
 	}
-	.side > section {
+	.side > :global(section) {
 		margin-bottom: 24px;
 	}
 	.side h2 {
@@ -205,40 +205,6 @@
 	}
 	.more {
 		display: none;
-	}
-	.d {
-		display: grid;
-		grid-template-columns: 56px 1fr auto;
-		align-items: center;
-		gap: 10px;
-		padding: 5px 0;
-		line-height: 1.35;
-	}
-	.d img,
-	.d i {
-		width: 56px;
-		height: 24px;
-		object-fit: cover;
-		border-radius: 4px;
-	}
-	.d i {
-		border: 1px dashed #8a8a8a;
-	}
-	a.d:hover b {
-		text-decoration: underline;
-	}
-	/* After .screen small, which is grey. */
-	.d .tone.ok {
-		color: var(--grn);
-	}
-	.d .tone.low {
-		color: var(--amb);
-	}
-	.d .tone.bad {
-		color: var(--red);
-	}
-	.all {
-		margin-top: 8px;
 	}
 
 	@media (max-width: 760px) {

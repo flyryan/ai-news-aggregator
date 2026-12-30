@@ -26,6 +26,7 @@ const run = (extra: Partial<RunState> = {}): RunState => ({
 	step: null,
 	started_at: null,
 	html_url: null,
+	report_date: null,
 	typical_seconds: null,
 	attention: [],
 	error: null,
@@ -176,4 +177,11 @@ test('"nothing needs attention" is only said when everything was read', () => {
 		view.allClear(['the SocialData balance', 'the OpenRouter balance'], ['the daily run']).text,
 		'Nothing found, but the daily run, the SocialData balance and the OpenRouter balance could not be checked'
 	);
+});
+
+test('a run for another date is not taken for today\'s', () => {
+	const text = (state: RunState['state']) =>
+		view.todayNotice('2026-12-30', null, run({ state, report_date: '2026-12-28' }), NOW)?.text;
+	assert.equal(text('running'), 'Running now for Dec 28');
+	assert.equal(text('queued'), 'A run for Dec 28 is waiting to start');
 });

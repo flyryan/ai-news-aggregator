@@ -4,7 +4,8 @@
 	import Icon from '$lib/components/admin/Icon.svelte';
 	import { signInExpired } from '$lib/services/adminApi';
 	import { easternTime, jobText } from '$lib/services/heroView';
-	import { checkedAt, runningJobs, watchJobs } from '$lib/stores/adminStatus';
+	import { strip } from '$lib/services/rerunView';
+	import { checkedAt, queue, runningJobs, watchJobs } from '$lib/stores/adminStatus';
 	import '$lib/components/admin/admin.css';
 
 	let { children }: { children: Snippet } = $props();
@@ -15,8 +16,13 @@
 		{ href: '/admin/sources', label: 'Sources' }
 	];
 	const path = $derived($page.url.pathname.replace(/\/$/, ''));
-	/** A hero belongs to a day. */
-	const current = $derived(path === '/admin/hero' ? '/admin/days' : path);
+	/** A hero and a review belong to a day. */
+	const current = $derived(
+		['/admin/hero', '/admin/review'].includes(path) ? '/admin/days' : path
+	);
+	const here = $derived($page.url.pathname + $page.url.search);
+	const unread = $derived($runningJobs === null || $queue === null);
+	const reruns = $derived(strip($queue ?? []));
 
 	onMount(watchJobs);
 </script>
@@ -40,20 +46,26 @@
 		{#if $checkedAt}<small>Checked {easternTime($checkedAt)} ET</small>{/if}
 	</header>
 
-	{#if !$signInExpired && ($runningJobs === null || $runningJobs.length > 0)}
+	{#if !$signInExpired && (unread || $runningJobs?.length || reruns.length)}
 		<div class="strip" role="status">
-			{#if $runningJobs === null}
+			{#if unread}
 				<div><Icon name="warning" /><span>Running work could not be read</span></div>
-			{:else}
-				{#each $runningJobs as job (`${job.action} ${job.target}`)}
-					{@const work = jobText(job)}
-					<div>
-						<Icon name="spinner" />
-						<b>{work.text}</b>
-						{#if work.href && work.href !== $page.url.pathname + $page.url.search}<a class="lnk" href={work.href}>Show</a>{/if}
-					</div>
-				{/each}
 			{/if}
+			{#each reruns as entry (entry.key)}
+				<div>
+					<Icon name={entry.icon} />
+					<span><b>{entry.title}</b> <span class="wide">{entry.text}</span></span>
+					{#if entry.href !== here}<a class="lnk" href={entry.href}>{entry.link}</a>{/if}
+				</div>
+			{/each}
+			{#each $runningJobs ?? [] as job (`${job.action} ${job.target}`)}
+				{@const work = jobText(job)}
+				<div>
+					<Icon name="spinner" />
+					<b>{work.text}</b>
+					{#if work.href && work.href !== here}<a class="lnk" href={work.href}>Show</a>{/if}
+				</div>
+			{/each}
 		</div>
 	{/if}
 
@@ -120,9 +132,8 @@
 		white-space: nowrap;
 	}
 	.strip {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 6px 24px;
+		display: grid;
+		gap: 6px;
 		padding: 9px 28px;
 		font-size: 14px;
 		color: #fff;
@@ -131,7 +142,10 @@
 	.strip div {
 		display: flex;
 		align-items: center;
-		gap: 10px;
+		gap: 12px;
+	}
+	.strip a {
+		margin-left: auto;
 	}
 	.out {
 		padding: 24px 26px;
@@ -149,7 +163,8 @@
 			height: 54px;
 			padding: 0 16px;
 		}
-		.nav {
+		.nav,
+		.strip .wide {
 			display: none;
 		}
 		.strip {

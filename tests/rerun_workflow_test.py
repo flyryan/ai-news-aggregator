@@ -12,6 +12,7 @@ from pathlib import Path
 
 import yaml
 
+from admin_service.reruns import PIPELINE_STEP
 from admin_service.runs import asked_for
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -136,6 +137,9 @@ class ArtifactTest(unittest.TestCase):
         for given in ({}, {"event": "schedule"}, {"commit_outputs": False}, {"supersede": False}):
             with self.subTest(given):
                 self.assertFalse(self.runs("Upload the report for review", **given))
+
+    def test_the_panel_knows_the_pipelines_step_by_its_name(self):
+        self.assertIn(PIPELINE_STEP, STEPS)
 
     def test_it_is_uploaded_only_after_the_report_passed_its_check(self):
         names = list(STEPS)

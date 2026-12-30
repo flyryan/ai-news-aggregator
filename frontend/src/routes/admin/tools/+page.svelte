@@ -6,9 +6,8 @@
 	import RunHistory from '$lib/components/admin/RunHistory.svelte';
 	import CostTrend from '$lib/components/admin/CostTrend.svelte';
 	import ActionPanel from '$lib/components/admin/ActionPanel.svelte';
-	import PreviewPanel from '$lib/components/admin/PreviewPanel.svelte';
 
-	type View = 'runs' | 'cost' | 'preview' | 'actions';
+	type View = 'runs' | 'cost' | 'actions';
 
 	let view = $state<View>('runs');
 	let latest = $state<LatestReport | null>(null);
@@ -30,7 +29,6 @@
 	const views: { id: View; label: string }[] = [
 		{ id: 'runs', label: 'Runs' },
 		{ id: 'cost', label: 'Cost' },
-		{ id: 'preview', label: 'Preview' },
 		{ id: 'actions', label: 'Actions' }
 	];
 </script>
@@ -114,8 +112,6 @@
 			<RunHistory />
 		{:else if view === 'cost'}
 			<CostTrend />
-		{:else if view === 'preview'}
-			<PreviewPanel />
 		{:else if view === 'actions'}
 			<ActionPanel />
 		{/if}

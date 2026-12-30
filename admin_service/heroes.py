@@ -498,7 +498,7 @@ class HeroDrafts(HostJobs):
     # --- retention --------------------------------------------------------
 
     def reap(self, max_age_days: int = 7, now: datetime | None = None) -> int:
-        """Delete old drafts, as PreviewManager.reap does with previews."""
+        """Delete old drafts, by the same age as old re-runs."""
         self.settle()
         cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=max_age_days)
         removed = 0

@@ -75,12 +75,14 @@ export function todayNotice(
 	run: RunState | null,
 	now = new Date()
 ): StateText | null {
+	const other = run?.report_date && run.report_date !== today ? run.report_date : null;
+	const forDate = other ? ` for ${shortDate(other, now)}` : '';
 	if (run?.state === 'queued') {
-		return { text: 'A run is waiting to start', tone: 'none', icon: 'clock' };
+		return { text: `A run${forDate} is waiting to start`, tone: 'none', icon: 'clock' };
 	}
 	if (run?.state === 'running') {
 		const minutes = (seconds: number) => `${Math.max(1, Math.round(seconds / 60))} min`;
-		let text = 'Running now';
+		let text = `Running now${forDate}`;
 		if (run.step) text += `: ${run.step}`;
 		if (run.started_at) {
 			text += `, ${minutes((now.getTime() - new Date(run.started_at).getTime()) / 1000)} so far`;

@@ -6,8 +6,21 @@
 	import { longDate } from '$lib/services/heroView';
 	import type { ReportDay, SourcePart, SourceStatus } from '$lib/types/admin';
 
-	let { day, notice, links = false }: { day: ReportDay; notice?: Snippet; links?: boolean } =
-		$props();
+	let {
+		day,
+		notice,
+		actions,
+		progress,
+		links = false
+	}: {
+		day: ReportDay;
+		notice?: Snippet;
+		/** More buttons beside the title. */
+		actions?: Snippet;
+		/** Between the title and the hero. */
+		progress?: Snippet;
+		links?: boolean;
+	} = $props();
 
 	const state = $derived(headline(day));
 	const parts = $derived(day.categories.flatMap((category) => category.parts));
@@ -73,8 +86,11 @@
 		<a class="btn" href={day.page_url} target="_blank" rel="noopener">
 			See the page <Icon name="external" size={14} />
 		</a>
+		{@render actions?.()}
 	</div>
 </header>
+
+{@render progress?.()}
 
 <div class="hero">
 	{#if day.hero_url}
@@ -196,10 +212,11 @@
 			flex-wrap: wrap;
 		}
 		.buttons {
+			flex-wrap: wrap;
 			width: 100%;
 			margin-top: 6px;
 		}
-		.buttons .btn {
+		.buttons > :global(.btn) {
 			flex: 1;
 		}
 		/* On Today, what needs attention comes between the state and the hero. */
