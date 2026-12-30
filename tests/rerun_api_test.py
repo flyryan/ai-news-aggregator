@@ -10,6 +10,7 @@ publish_rerun_test.py.
 import hashlib
 import io
 import json
+import subprocess
 import unittest
 import zipfile
 from datetime import datetime, timedelta, timezone
@@ -404,6 +405,13 @@ class EndOfRunTest(RerunCase):
         self.assertEqual("failed", row["state"])
         self.assertEqual("The run failed at “Run pipeline”. batch_5: HTTPStatusError", row["reason"])
 
+    def test_asking_again_takes_the_failed_one_off_the_screens(self):
+        self.ended("cancelled")
+        self.ask(OTHER)
+        self.assertEqual(2, len(self.queue()))
+        self.ask()
+        self.assertEqual([(OTHER, "waiting"), (DATE, "waiting")], self.states())
+
     def test_cancelled_on_github(self):
         self.assertEqual("The run was cancelled on GitHub.", self.ended("cancelled")["reason"])
 
@@ -634,10 +642,20 @@ class RunsOfADateTest(RerunCase):
         answer = self.call("GET", f"/api/days/{DATE}/runs")
         self.assertEqual([("panel", "ready", 1.25), (None, "unpublished", None)],
                          [(r["by"], r["result"], r["cost_usd"]) for r in answer["runs"]])
-        self.assertEqual("ready", answer["rerun"]["state"])
         runs = self.call("GET", "/api/dashboard/runs")["runs"]
         self.assertEqual([DATE, OTHER, DATE], [run["report_date"] for run in runs])
         self.assertEqual([1.25, None, None], [run["cost_usd"] for run in runs])
+
+    def test_a_published_run_says_which_sources_it_was_without(self):
+        summary = json.loads(report(DATE, "live")["summary.json"])
+        summary["collection_status"]["social_platforms"][0].update(status="failed", count=0)
+        (self.live / "summary.json").write_text(json.dumps(summary))
+        self.commit("data: Auto-update without Twitter")
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, check=True,
+                              capture_output=True, text=True).stdout.strip()
+        reports = self.app.state.reruns._reports
+        self.assertEqual({"without": ["Twitter"], "little": []}, reports.missing_at(DATE, head))
+        self.assertIsNone(reports.missing_at(DATE, "0" * 40))
 
     def test_what_the_dialog_says(self):
         self.finished()

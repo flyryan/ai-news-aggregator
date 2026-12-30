@@ -139,6 +139,9 @@ class Reruns(HostJobs):
             name = f"{date}-{number:03d}"
             job = self._store.start_job(principal, ASK, name, {"date": date})
             self._store.add_rerun(job, name, date, "waiting")
+            for old in self._store.reruns(ENDED_BADLY):
+                if old["date"] == date:
+                    self._set(old, dismissed=True)  # the new one is the answer to it
 
     def offer(self, date: str) -> dict[str, Any]:
         """What the dialog says before a re-run is asked for."""
@@ -395,7 +398,8 @@ class Reruns(HostJobs):
             state, reason = self._publishing(entry)
         began, ended = moment(entry.get("began")), moment(entry.get("ended"))
         return {
-            "id": entry["job"], "name": entry["name"], "date": entry["date"], "state": state, "reason": reason or None,
+            "id": entry["job"], "name": entry["name"], "date": entry["date"], "state": state,
+            "reason": reason or None,
             "asked_at": entry["asked_at"], "by": entry["principal"],
             "run_id": entry.get("run_id"), "html_url": entry.get("html_url"),
             "on_github": entry.get("on_github"), "phase": entry.get("phase"),
@@ -409,11 +413,9 @@ class Reruns(HostJobs):
         return self._publish_state(job) if job else ("unknown", "")
 
     def of_date(self, date: str) -> dict[str, Any]:
-        """The runs behind one day, and its newest re-run."""
+        """The runs behind one day."""
         self.settle()
         entries = {e.get("run_id"): e for e in self._store.reruns() if e["date"] == date}
-        newest = next((e for e in reversed(self._store.reruns()) if e["date"] == date
-                       and e["state"] != "removed" and not e.get("dismissed")), None)
         error, rows, usual = None, [], []
         try:
             usual = self._runs.usual(self._github.list_runs(limit=30))
@@ -421,7 +423,7 @@ class Reruns(HostJobs):
         except GitHubError as exc:
             error = str(exc)
         return {
-            "rerun": self._row(newest) if newest else None, "runs": rows, "error": error,
+            "runs": rows, "error": error,
             "usual_seconds": [min(usual), max(usual)] if usual else None,
         }
 

@@ -43,7 +43,7 @@
 								</span>
 							</td>
 							<td class="n">{minutesText(run.seconds)}</td>
-							<td class="n">{result.icon === 'spinner' && run.cost_usd === null ? '' : costText(run.cost_usd)}</td>
+							<td class="n cost">{result.icon === 'spinner' && run.cost_usd === null ? '' : costText(run.cost_usd)}</td>
 							<td class="n">
 								<a class="lnk" href={run.html_url} target="_blank" rel="noopener">Open in GitHub</a>
 							</td>
@@ -113,6 +113,9 @@
 		}
 		td:first-child {
 			width: 100%;
+		}
+		.cost:not(:empty)::before {
+			content: 'Cost: ';
 		}
 	}
 </style>

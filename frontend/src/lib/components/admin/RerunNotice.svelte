@@ -4,7 +4,7 @@
 	import Steps from '$lib/components/admin/Steps.svelte';
 	import { removeRerun } from '$lib/services/adminApi';
 	import { longDate } from '$lib/services/heroView';
-	import { endedBadly, endText, isPublishing, rerunSteps, reviewUrl } from '$lib/services/rerunView';
+	import { endedBadly, endText, isPublishing, rerunSteps, reviewUrl, sentence } from '$lib/services/rerunView';
 	import { refreshJobs } from '$lib/stores/adminStatus';
 	import type { Rerun } from '$lib/types/admin';
 
@@ -26,7 +26,7 @@
 		<Icon name="failed" />
 		<span>
 			<b>{endText(rerun, longDate(rerun.date))}.</b>
-			{rerun.reason} Nothing was published. {problem ?? ''}
+			{sentence(rerun.reason)} Nothing was published. {problem ?? ''}
 		</span>
 		<span class="row">
 			{#if rerun.html_url}
@@ -59,7 +59,7 @@
 		overflow-wrap: anywhere;
 	}
 	.note > span:first-of-type {
-		flex: 1 1 320px;
+		flex: 1 1 220px;
 	}
 	.red {
 		background: var(--redt);

@@ -217,7 +217,7 @@
 		.side {
 			display: contents;
 		}
-		.side > * {
+		.side > :global(*) {
 			order: 3;
 			margin: 20px 0 0;
 		}

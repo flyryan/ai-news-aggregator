@@ -44,6 +44,8 @@
 	const report = $derived(data?.report ?? null);
 	const date = $derived(data ? longDate(data.date) : '');
 	const deciding = $derived(data?.state === 'ready');
+	/** The host has it already, and readers do not, so there is nothing to compare. */
+	const deploying = $derived(data?.state === 'deploying');
 	const another = $derived($queue?.find((r) => r.state === 'ready' && r.id !== id));
 
 	$effect(() => {
@@ -93,7 +95,7 @@
 </script>
 
 {#snippet buttons(data: Review)}
-	{#if report}
+	{#if report && !deploying}
 		<button
 			class="btn discard"
 			disabled={busy || !deciding}
@@ -131,7 +133,8 @@
 			<header class="row sp">
 				<div>
 					<h1>
-						{#if report}
+						{#if deploying}Publishing the new {date}
+						{:else if report}
 							<span class="wide">Review the new {date}</span>
 							<span class="phone">Review {date}</span>
 						{:else if data.state === 'live'}{date} is live
@@ -167,9 +170,11 @@
 				<Steps label="Publishing {date}" steps={publishRerunSteps(data)} />
 			{/if}
 
-			{#if !report}
+			{#if !report || deploying}
 				<p class="after">
-					{#if data.state === 'live'}The public site shows the new report.
+					{#if deploying}
+						The new report is saved. {data.reason ?? 'The public site does not show it yet.'}
+					{:else if data.state === 'live'}The public site shows the new report.
 					{:else if isRunning(data)}{phaseText(data)}. There is nothing to review yet.
 					{:else}{ended[data.state] ?? data.reason ?? 'There is nothing to review.'}{/if}
 				</p>
@@ -274,6 +279,7 @@
 							</tbody>
 						</table>
 					</div>
+					<div class="phone phone-buttons">{@render buttons(data)}</div>
 					<div class="box tops">
 						<section>
 							<h2>Top stories live now</h2>
@@ -285,7 +291,6 @@
 						</section>
 					</div>
 				</div>
-				<div class="phone phone-buttons">{@render buttons(data)}</div>
 			{/if}
 		{/snippet}
 	</Block>
@@ -475,7 +480,6 @@
 			display: flex;
 			flex-wrap: wrap;
 			gap: 10px 8px;
-			margin-top: 16px;
 		}
 		.phone-buttons .btn {
 			display: inline-flex;

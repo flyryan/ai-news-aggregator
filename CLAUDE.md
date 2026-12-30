@@ -73,8 +73,8 @@ Everything else works from committed data plus the GitHub API. Balances show "No
 connected" unless the vendor keys are set.
 
 **Screens:** `/admin` is Today, `/admin/days` the list (`?date=` one day), `/admin/sources`
-the grid, `/admin/hero` the hero editor. `/admin/tools` holds the earlier page's Runs, Cost,
-Preview and Actions. `admin_service/reports.py` judges each day from its published
+the grid, `/admin/hero` the hero editor, `/admin/review` the review of a re-run.
+`/admin/tools` holds the earlier page's Runs, Cost and Actions. `admin_service/reports.py` judges each day from its published
 `summary.json`, `today.py` decides what needs attention, and `balances.py` reads the vendors
 (once per Eastern day by itself, and when Today is opened). They load the anomaly detector,
 the arXiv calendar and the credit reserve rule from the checkout, so the panel and the
@@ -89,7 +89,7 @@ attributes on that URL; `/preview/<job>/...` serves only the preview's data file
 view a preview in local dev, open it on `:8200`, not the Vite origin — the layout shows
 a loud misconfiguration banner if `?preview=` is present but no attribute was injected.
 
-**Hero drafts** (`/admin/hero?date=`) are separate from report previews. Each is a folder
+**Hero drafts** (`/admin/hero?date=`) are separate from re-runs. Each is a folder
 `/var/lib/aatf-admin/heroes/<date>-NNN` with a `request.json` holding the typed instruction;
 only the id reaches a unit name or command line. `aatf-hero-regen@<id>` runs
 `scripts/hero_draft.py`, which calls `HeroGenerator.edit()`, the same surgical edit as
@@ -99,13 +99,25 @@ refuses if the live hero is not the one the draft was reviewed against, and comm
 `hero.webp` and the three hero fields of `summary.json`. The panel says "Live" only after
 the public site returns the new image. `admin_service/heroes.py` holds the states.
 
-**Promotion** of a report preview runs as `aatf-promote@<job>.service` →
-`scripts/promote_preview.sh`. Both publishing units run as ubuntu (signed commit + push to
-main), never inside the admin service — `aatfadmin` cannot write the checkout and holds no
-signing key by design. The publishable-file allowlist exists in both
-`admin_service/preview.py` and the promote script on purpose; `tests/preview_wiring_test.py`
-pins them equal, along with the `report-<date>` and `<date>-NNN` ids that the units and
-sudoers globs depend on.
+**Re-runs** are always full runs and never publish by themselves. `admin_service/reruns.py`
+holds the queue: one at a time, only while no other pipeline run is active on GitHub, and not
+when it could still be going on at the 3 AM run. It dispatches the workflow with
+`commit_outputs=false`, `supersede=false` and `requested_by=panel <job>`; the run then has a
+concurrency group of its own, so it cancels nothing and nothing cancels it, and it uploads
+`report-for-review`. The run's title carries the report date and who asked for it, which is how
+`runs.py` knows what a run was for. The panel keeps the archive and its files in
+`/var/lib/aatf-admin/reruns/<date>-NNN` until the report is published, discarded or 7 days old.
+
+`aatf-publish-rerun@<id>` runs `scripts/publish_rerun.sh`. It asks GitHub again which run made
+the archive, unpacks and checks it again, and refuses if the live report or the new one is not
+the one that was reviewed. The date list, feeds and search data are rebuilt from the tip of
+main (`scripts/rebuild_site_data.py`, one part per process to keep memory low). It shares its
+git steps with `publish_hero.sh` in `scripts/publish_common.sh`. `scripts/rerun_report.py` is
+the one place that says which files a report may have.
+
+Both publishing units run as ubuntu (signed commit + push to main), never inside the admin
+service — `aatfadmin` cannot write the checkout and holds no signing key by design. The
+`<date>-NNN` ids are what the units and the sudoers globs accept.
 
 **Agent rebuild trigger:** `scripts/trigger_rebuild.sh` POSTs an HMAC-signed request to
 the `rebuild-web` hook on `webhook.aatf.ai` (secret from `AATF_REBUILD_WEBHOOK_SECRET`

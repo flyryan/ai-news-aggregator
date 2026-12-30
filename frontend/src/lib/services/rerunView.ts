@@ -22,7 +22,7 @@ const count = (n: number) => n.toLocaleString('en-US');
 const many = (n: number, one: string) => `${count(n)} ${one}${n === 1 ? '' : 's'}`;
 const list = (names: string[]) =>
 	names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
-const sentence = (text: string | null) => (text ? text.replace(/([^.!?])$/, '$1.') : '');
+export const sentence = (text: string | null) => (text ? text.replace(/([^.!?])$/, '$1.') : '');
 
 // --- the strip and the queue -------------------------------------------------
 
@@ -163,11 +163,11 @@ export function rerunSteps(
 			? `${rerun.state === 'running' && rerun.phase === 'working' ? '' : `${phaseText(rerun)}. `}${soFar}${take}${trouble}`
 			: at > 2 && rerun.seconds !== null
 				? `Took ${minutes(rerun.seconds)} min`
-				: 'Every source, and a new hero',
+				: 'All sources, and a new hero',
 		'Nothing is published yet',
 		'After you publish'
 	];
-	return ['Queued', 'Preparing', 'Collecting and analyzing', 'Your review', 'Live'].map(
+	return ['Queued', 'Starting', 'Running', 'Your review', 'Live'].map(
 		(name, i) => ({ name, note: notes[i], state: i < at ? 'done' : i === at ? 'now' : 'next' })
 	);
 }

@@ -370,7 +370,6 @@ export interface DayRun {
 }
 
 export interface DayRuns {
-	rerun: Rerun | null;
 	runs: DayRun[];
 	usual_seconds: [number, number] | null;
 	error: string | null;
