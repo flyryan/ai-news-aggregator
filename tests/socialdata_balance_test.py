@@ -6,6 +6,10 @@ import contextlib
 import io
 import json
 import os
+import re
+import shutil
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,7 +23,8 @@ from admin_service.store import AdminStore
 from scripts import socialdata_balance_health as health
 from scripts import source_egress
 
-WORKFLOW = Path(__file__).resolve().parents[1] / '.github/workflows/daily-pipeline.yml'
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = ROOT / '.github/workflows/daily-pipeline.yml'
 
 
 def response(status=200, body=None):
@@ -128,6 +133,22 @@ class AdminBalanceTests(unittest.TestCase):
     def test_panel_is_urgent_below_two_dollars(self):
         self.assertTrue(self.row(1.99)['urgent'])
         self.assertFalse(self.row(2)['urgent'])
+
+    def test_panel_and_alert_use_the_same_threshold(self):
+        self.assertEqual(balances.LOW_BALANCE_USD, health.LOW_BALANCE_USD)
+
+    def test_panel_starts_with_only_the_files_the_host_installs(self):
+        # The service runs from /opt/aatf-admin, which holds admin_service/ and
+        # the scripts these two files copy there, not the whole checkout.
+        for installer in ('deploy/setup_admin_service.sh', 'deploy/units/aatf-admin-redeploy.service'):
+            with self.subTest(installer), TemporaryDirectory() as app:
+                shutil.copytree(ROOT / 'admin_service', Path(app) / 'admin_service')
+                for name in set(re.findall(r'scripts/\w+\.py', (ROOT / installer).read_text())):
+                    (Path(app) / name).parent.mkdir(exist_ok=True)
+                    shutil.copy(ROOT / name, Path(app) / name)
+                result = subprocess.run([sys.executable, '-c', 'import admin_service.balances'],
+                                        cwd=app, env={}, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr[-400:])
 
     def test_top_ups_make_a_runway_meaningless(self):
         self.store._conn.execute(

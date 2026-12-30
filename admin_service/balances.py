@@ -25,7 +25,6 @@ from typing import Any
 
 from requests import HTTPError
 
-from scripts.socialdata_balance_health import LOW_BALANCE_USD, fetch_balance
 from scripts.source_egress import TRANSIENT_STATUS, get_with_retry
 
 from .store import AdminStore
@@ -35,6 +34,10 @@ __all__ = ["fetch_balances"]
 logger = logging.getLogger("admin_service.balances")
 
 SCRAPECREATORS_URL = "https://api.scrapecreators.com/v1/account/credit-balance"
+SOCIALDATA_URL = "https://api.socialdata.tools/user/balance"
+# Same as scripts/socialdata_balance_health.py, which is not installed on the
+# host: this service runs from its own copy with only scripts/source_egress.py.
+LOW_BALANCE_USD = 2
 
 # Below this many days of runway, the source is close enough to dying that it
 # needs attention now rather than at the next review.
@@ -94,7 +97,9 @@ def _probe_socialdata(key: str) -> tuple[float | None, str]:
     if not key:
         return None, "SOCIALDATA_API_KEY not configured"
     try:
-        return round(fetch_balance(key), 2), ""
+        response = get_with_retry(SOCIALDATA_URL, headers={"Authorization": f"Bearer {key}"}, timeout=15,
+                                  retry_status=TRANSIENT_STATUS, allow_redirects=False)
+        return round(float(response.json()["balance_usd"]), 2), ""
     except HTTPError as exc:
         return None, f"probe returned HTTP {exc.response.status_code}"
     except Exception as exc:  # noqa: BLE001
