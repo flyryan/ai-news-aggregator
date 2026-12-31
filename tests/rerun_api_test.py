@@ -642,8 +642,8 @@ class RunsOfADateTest(RerunCase):
         answer = self.call("GET", f"/api/days/{DATE}/runs")
         self.assertEqual([("panel", "ready", 1.25), (None, "unpublished", None)],
                          [(r["by"], r["result"], r["cost_usd"]) for r in answer["runs"]])
-        runs = self.call("GET", "/api/dashboard/runs")["runs"]
-        self.assertEqual([DATE, OTHER, DATE], [run["report_date"] for run in runs])
+        runs = self.call("GET", "/api/runs")["runs"]
+        self.assertEqual([DATE, OTHER, DATE], [run["date"] for run in runs])
         self.assertEqual([1.25, None, None], [run["cost_usd"] for run in runs])
 
     def test_a_published_run_says_which_sources_it_was_without(self):

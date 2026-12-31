@@ -4,25 +4,21 @@ import type {
 	ActionStatus,
 	AuditEntry,
 	Balance,
-	CostRun,
 	DayList,
 	DayRuns,
 	HeroPage,
 	HistoryEntry,
 	Job,
-	LatestReport,
 	ReportDay,
 	Rerun,
 	RerunOffer,
 	Review,
 	RunDetails,
-	RunJob,
 	RunList,
 	RunState,
 	SourceDay,
 	SourceGrid,
-	TodayScreen,
-	WorkflowRun
+	TodayScreen
 } from '$lib/types/admin';
 
 /** Thrown for any non-OK response so callers can show the real reason. */
@@ -83,14 +79,6 @@ export const getSources = (days: number) => get<SourceGrid>(`/api/sources?days=$
 export const getSourceDay = (source: string, date: string) =>
 	get<SourceDay>(`/api/sources/${encodeURIComponent(source)}/${encodeURIComponent(date)}`);
 
-export const getLatest = () => get<{ latest: LatestReport | null }>('/api/dashboard/latest');
-export const getCost = (days = 90) => get<{ runs: CostRun[] }>(`/api/dashboard/cost?days=${days}`);
-export const getRuns = (limit = 30) =>
-	get<{ runs: WorkflowRun[]; error?: string }>(`/api/dashboard/runs?limit=${limit}`);
-export const getRunJobs = (runId: number) =>
-	get<{ jobs: RunJob[] }>(`/api/dashboard/runs/${runId}/jobs`);
-export const getRunLogs = (runId: number, lines = 400) =>
-	get<{ run_id: number; lines: string[] }>(`/api/dashboard/runs/${runId}/logs?lines=${lines}`);
 export const getActions = () => get<{ actions: ActionSpec[] }>('/api/actions');
 export const getAudit = (limit = 50) => get<{ actions: AuditEntry[] }>(`/api/audit?limit=${limit}`);
 

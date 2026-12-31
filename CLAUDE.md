@@ -73,8 +73,11 @@ Everything else works from committed data plus the GitHub API. Balances show "No
 connected" unless the vendor keys are set.
 
 **Screens:** `/admin` is Today, `/admin/days` the list (`?date=` one day), `/admin/sources`
-the grid, `/admin/hero` the hero editor, `/admin/review` the review of a re-run.
-`/admin/tools` holds the earlier page's Runs, Cost and Actions. `admin_service/reports.py` judges each day from its published
+the grid, `/admin/hero` the hero editor, `/admin/review` the review of a re-run, and
+`/admin/activity` every run on GitHub, the running work and the history of what was done.
+`/admin/tools` still holds the actions of the earlier page. `admin_service/activity.py`
+keeps the last list of runs for when GitHub cannot be read; the history needs only the
+panel's own database. `admin_service/reports.py` judges each day from its published
 `summary.json`, `today.py` decides what needs attention, and `balances.py` reads the vendors
 (once per Eastern day by itself, and when Today is opened). They load the anomaly detector,
 the arXiv calendar and the credit reserve rule from the checkout, so the panel and the

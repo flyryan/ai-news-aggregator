@@ -170,8 +170,8 @@
 						<h2>Recent days</h2>
 						<RecentDays days={screen.recent} />
 					</section>
-					<!-- Until Activity and System replace the earlier page. -->
-					<p><a class="lnk" href="/admin/tools">Runs, cost and actions</a></p>
+					<!-- Until System has them. -->
+					<p><a class="lnk" href="/admin/tools">Site and panel actions</a></p>
 				</aside>
 			</div>
 		{/snippet}

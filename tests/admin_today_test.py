@@ -287,7 +287,8 @@ class ApiTest(AdminApiCase):
         self.assertEqual(400, self.get("/api/sources?days=31").status_code)
 
     def test_what_the_new_screens_replace_is_gone(self):
-        for path in ("health", "source-day?source=news&date=2026-12-30", "balances"):
+        for path in ("health", "source-day?source=news&date=2026-12-30", "balances", "latest",
+                     "cost", "runs", "runs/1/jobs", "runs/1/logs"):
             with self.subTest(path):
                 self.assertEqual(404, self.get(f"/api/dashboard/{path}").status_code)
 

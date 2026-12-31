@@ -137,43 +137,6 @@ export interface SourceDay {
 	gone: string[];
 }
 
-export interface CostRun {
-	date: string;
-	cost_usd: number;
-	llm_calls: number;
-	input_tokens: number;
-	output_tokens: number;
-	items: number;
-	status: string;
-	duration_ms: number;
-	/** false = reconstructed offline; timings are not measurements. */
-	timings_measured: boolean;
-}
-
-export interface WorkflowRun {
-	id: number;
-	run_number: number;
-	status: string;
-	conclusion: string | null;
-	event: string;
-	display_title: string | null;
-	actor: string | null;
-	head_sha: string | null;
-	created_at: string;
-	updated_at: string;
-	html_url: string;
-	run_attempt: number;
-	duration_seconds: number;
-	/** The report the run was for. Null when nothing says so. */
-	report_date: string | null;
-	/** The report commit that this run pushed. */
-	commit: string | null;
-	/** What this run cost. Null when it is not known. */
-	cost_usd: number | null;
-	/** false = a schedule-gate no-op, not a real pipeline run. */
-	did_real_work: boolean;
-}
-
 export interface RunStep {
 	name: string;
 	status: string;
@@ -191,15 +154,6 @@ export interface RunJob {
 	duration_seconds: number | null;
 	html_url: string;
 	steps: RunStep[];
-}
-
-export interface LatestReport {
-	date: string;
-	total_items: number;
-	categories: Record<string, { count: number; file_size: number }>;
-	topics: number;
-	generated_at: string | null;
-	has_replay: boolean;
 }
 
 export interface ActionSpec {

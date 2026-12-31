@@ -2,7 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import HeroEditor from '$lib/components/admin/HeroEditor.svelte';
-	import { getLatest } from '$lib/services/adminApi';
+	import { getDays } from '$lib/services/adminApi';
 
 	const date = $derived($page.url.searchParams.get('date'));
 	/** The re-run whose new report the hero is for. */
@@ -12,8 +12,8 @@
 	async function openLatest() {
 		problem = null;
 		try {
-			const { latest } = await getLatest();
-			if (latest) await goto(`/admin/hero?date=${latest.date}`, { replaceState: true });
+			const newest = (await getDays(false)).days.find((day) => day.state === 'live');
+			if (newest) await goto(`/admin/hero?date=${newest.date}`, { replaceState: true });
 			else problem = 'There is no published report yet, so there is no hero to edit.';
 		} catch (e) {
 			problem = e instanceof Error ? e.message : 'The latest report could not be found.';

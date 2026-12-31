@@ -14,7 +14,7 @@ function answer(status: number, body: unknown = {}) {
 }
 
 const calls: [string, string, () => Promise<unknown>][] = [
-	['read', 'GET', () => api.getLatest()],
+	['read', 'GET', () => api.getToday()],
 	['change', 'POST', () => api.runAction('git-sync')],
 	['delete', 'DELETE', () => api.discardReview(7)]
 ];

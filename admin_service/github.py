@@ -14,7 +14,6 @@ import hashlib
 import io
 import logging
 import zipfile
-from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
@@ -289,14 +288,3 @@ class GitHubClient:
                     yield text if stamp.endswith("Z") else line
         except httpx.HTTPError as exc:
             raise GitHubError(f"The log could not be read: {exc}") from exc
-
-    def job_logs(self, run_id: int, lines: int, max_jobs: int = 5) -> list[str]:
-        """The end of the log of a run's jobs."""
-        tail: deque[str] = deque(maxlen=lines)
-        for job in self.run_jobs(run_id)[:max_jobs]:
-            tail.append(f"===== {job['name'] or job['id']} =====")
-            try:
-                tail.extend(self.log_lines(job["id"]))
-            except GitHubError as exc:
-                tail.append(f"(could not fetch logs for job {job['id']}: {exc})")
-        return list(tail)

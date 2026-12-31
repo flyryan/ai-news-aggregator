@@ -36,7 +36,6 @@ from .activity import Activity
 from .auth import CF_JWT_HEADER, AccessVerifier, AuthError, NotAuthorized, Principal
 from .balances import Balances
 from .config import AdminSettings
-from .dashboard import cost_series, latest_report
 from .github import GitHubClient, GitHubError
 from .heroes import HeroDrafts
 from .host_jobs import Refused
@@ -330,54 +329,6 @@ def create_app(
         if source not in SOURCES:
             raise HTTPException(status_code=400, detail="Unknown source.")
         return reports.source_day(source, _checked_date(date))
-
-    # --- the earlier page: runs and cost --------------------------------------
-
-    @app.get("/api/dashboard/latest")
-    def dashboard_latest(principal: Principal = Depends(require_principal)) -> dict:
-        return {"latest": latest_report(settings.repo_dir / "web")}
-
-    @app.get("/api/dashboard/cost")
-    def dashboard_cost(
-        days: int = 90, principal: Principal = Depends(require_principal)
-    ) -> dict:
-        return {"runs": cost_series(settings.repo_dir / "web", days=max(7, min(days, 400)))}
-
-    @app.get("/api/dashboard/runs")
-    def dashboard_runs(
-        limit: int = 30, principal: Principal = Depends(require_principal)
-    ) -> dict:
-        try:
-            found = runs.newest(max(1, min(limit, 100)))
-        except GitHubError as exc:
-            # A GitHub outage or missing token must degrade this panel, not the page.
-            return {"runs": [], "error": str(exc)}
-
-        # Half of the "successful" runs are 15-second schedule-gate no-ops, so
-        # each carries did_real_work: hiding them would be a distortion too.
-        return {"runs": found}
-
-    @app.get("/api/dashboard/runs/{run_id}/jobs")
-    def dashboard_run_jobs(
-        run_id: int, principal: Principal = Depends(require_principal)
-    ) -> dict:
-        try:
-            return {"jobs": github.run_jobs(run_id)}
-        except GitHubError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
-
-    @app.get("/api/dashboard/runs/{run_id}/logs")
-    def dashboard_run_logs(
-        run_id: int, lines: int = 400, principal: Principal = Depends(require_principal)
-    ) -> dict:
-        """Tail of the run's job logs. Requires ADMIN_GITHUB_TOKEN: run
-        metadata is public on this repo, but the logs endpoint 403s
-        unauthenticated -- which is what makes the PAT mandatory."""
-        try:
-            tail = github.job_logs(run_id, max(50, min(lines, 2000)))
-        except GitHubError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
-        return {"run_id": run_id, "lines": tail}
 
     # --- privileged actions -------------------------------------------------
 
