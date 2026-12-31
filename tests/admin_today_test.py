@@ -247,8 +247,8 @@ class ApiTest(AdminApiCase):
         body = self.get("/api/today").json()
         self.assertEqual("2026-12-30", body["day"]["date"])
         self.assertEqual(["2026-12-29"], [d["date"] for d in body["recent"]])
-        self.assertEqual("Twitter is missing from today" if body["today"] == "2026-12-30"
-                         else "Twitter is missing from December 30", body["attention"][0]["title"])
+        day = {"2026-12-30": "today", "2026-12-31": "yesterday"}.get(body["today"], "December 30")
+        self.assertEqual(f"Twitter is missing from {day}", body["attention"][0]["title"])
         self.assertEqual({"not_connected"}, {b["state"] for b in body["balances"]})
         self.assertEqual(3, len(body["unchecked"]))
 
