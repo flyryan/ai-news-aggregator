@@ -203,6 +203,9 @@ jobs:
         run: python3 -m unittest tests.admin_today_test -v
       - name: An update that does not work never replaces the running panel
         run: python3 -m unittest tests.admin_update_test -v
+      # A oneshot unit that ended reads as "success" even if it never ran.
+      - name: A host job without a record is unknown, and System claims nothing it did not read
+        run: python3 -m unittest tests.admin_system_test -v
       - name: Setting a key on the host never shows it
         run: python3 -m unittest tests.admin_key_test -v
 
