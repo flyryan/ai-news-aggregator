@@ -73,9 +73,10 @@ Everything else works from committed data plus the GitHub API. Balances show "No
 connected" unless the vendor keys are set.
 
 **Screens:** `/admin` is Today, `/admin/days` the list (`?date=` one day), `/admin/sources`
-the grid, `/admin/hero` the hero editor, `/admin/review` the review of a re-run, and
-`/admin/activity` every run on GitHub, the running work and the history of what was done.
-`/admin/tools` still holds the actions of the earlier page. `admin_service/activity.py`
+the grid, `/admin/hero` the hero editor, `/admin/review` the review of a re-run,
+`/admin/activity` every run on GitHub, the running work and the history of what was done, and
+`/admin/system` the versions of the site and the panel, the accounts and the three host
+actions (sync, rebuild, update the panel). `admin_service/activity.py`
 keeps the last list of runs for when GitHub cannot be read; the history needs only the
 panel's own database. `admin_service/reports.py` judges each day from its published
 `summary.json`, `today.py` decides what needs attention, and `balances.py` reads the vendors
@@ -122,6 +123,14 @@ Both publishing units run as ubuntu (signed commit + push to main), never inside
 service — `aatfadmin` cannot write the checkout and holds no signing key by design. The
 `<date>-NNN` ids are what the units and the sudoers globs accept.
 
+**Host actions** (`admin_service/system.py`) are jobs by number. Their result is read from the
+journal of the unit, never from `systemctl show` alone: a oneshot unit is unloaded when it
+ends and then reads as "success" even if it never ran. No record means unknown. The panel
+restarts itself during an update, so the new process records how that job ended. A rebuild
+passes `SITE_COMMIT` to the build, which serves it at `/_app/version.json`; the list of
+inputs that decide which commit that is stands in `deploy/rebuild_web.sh` and `system.py`
+and has to be the same in both.
+
 **Agent rebuild trigger:** `scripts/trigger_rebuild.sh` POSTs an HMAC-signed request to
 the `rebuild-web` hook on `webhook.aatf.ai` (secret from `AATF_REBUILD_WEBHOOK_SECRET`
 or `~/.config/aatf/rebuild-webhook-secret`), which starts the same
@@ -131,7 +140,7 @@ lock. Host provisioning is `sudo deploy/setup_admin_service.sh` (idempotent; ins
 the wrapper, sudoers, units, ACLs, and env placeholders, then updates the service).
 
 **Updating the admin service:** a rebuild updates the panel's page, not the service.
-`deploy/update_admin_service.sh` does that (the panel's `admin-redeploy` action and the
+`deploy/update_admin_service.sh` does that ("Update panel" on the System screen and the
 setup script both run it). It builds each version in its own folder under
 `/opt/aatf-admin/releases`, checks it on port 8201, and only then moves
 `/opt/aatf-admin/current` to it; `--rollback` returns to the version before. Never copy
@@ -147,10 +156,11 @@ scripts/trigger_rebuild.sh
 ```
 
 This is the canonical rebuild path. It POSTs an HMAC-signed request to the `rebuild-web`
-hook on `webhook.aatf.ai`, which runs `aatf-rebuild-web.service` on the host: git sync
-(signed-commit gate) → build the web image → swap only on build success → verify
+hook on `webhook.aatf.ai`, which runs `aatf-rebuild-web.service` on the host: build the web
+image from the checkout → swap only on build success → verify
 `/data/index.json` serves → refresh the admin bundle, all under the shared privileged
-lock. Secret comes from `AATF_REBUILD_WEBHOOK_SECRET` or
+lock. It does not sync first: the push to main already did, through the deploy webhook, so
+wait for that. Secret comes from `AATF_REBUILD_WEBHOOK_SECRET` or
 `~/.config/aatf/rebuild-webhook-secret`. Verify afterwards by checking the site serves a
 new `_app/immutable/entry/start.*.js` hash.
 
