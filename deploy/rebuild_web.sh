@@ -14,6 +14,14 @@ set -euo pipefail
 
 cd /home/ubuntu/ai-news-aggregator
 
+# The newest commit that changed anything the pages are built from. The build
+# writes it to /_app/version.json, where the admin panel reads which pages are
+# live. admin_service/system.py has the same list.
+PAGE_INPUTS=(frontend nginx.conf Dockerfile.web docker-compose.web.yml ':(exclude)frontend/tests')
+SITE_COMMIT="$(git -c safe.directory="$PWD" log -1 --format=%H -- "${PAGE_INPUTS[@]}")" \
+    || echo "warning: git did not say which commit this is; the panel will show it as unknown" >&2
+export SITE_COMMIT
+
 docker compose -f docker-compose.web.yml build ai-news-aggregator
 docker compose -f docker-compose.web.yml up -d ai-news-aggregator
 

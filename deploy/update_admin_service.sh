@@ -116,6 +116,9 @@ build() {
     cp -R "$REPO_DIR/admin_service" "$RELEASE/admin_service"
     cp "$REPO_DIR/scripts/source_egress.py" "$RELEASE/scripts/source_egress.py"
     cp "$REPO_DIR/deploy/aatf-admin.service.example" "$RELEASE/aatf-admin.service"
+    # For the panel's System screen, which shows it as unknown if this is empty.
+    git -c safe.directory="$REPO_DIR" -C "$REPO_DIR" rev-parse HEAD \
+        > "$RELEASE/commit" 2>/dev/null || true
     find "$RELEASE" -name __pycache__ -prune -exec rm -rf {} +
     if ! diff -r -q -x __pycache__ "$REPO_DIR/admin_service" "$RELEASE/admin_service" >&2; then
         echo "The checkout changed while it was being copied. Run the update again." >&2

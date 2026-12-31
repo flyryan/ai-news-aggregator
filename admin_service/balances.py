@@ -91,6 +91,7 @@ class Balances:
         self._repo = Path(repo_dir)
         self._reading = threading.Lock()  # one round of requests at a time
         self._failed: dict[str, str] = {}  # vendor -> why its newest attempt failed
+        self._refused: set[str] = set()  # vendors that did not accept the key then
 
     # --- reading ------------------------------------------------------------
 
@@ -100,6 +101,7 @@ class Balances:
 
     def _probe(self, vendor: Vendor, now: datetime) -> None:
         proxy = os.getenv("SCRAPECREATORS_PROXY_URL") if vendor.name == "scrapecreators" else None
+        refused = False
         try:
             response = get_with_retry(
                 vendor.url, headers=vendor.headers(self._key(vendor)), timeout=15,
@@ -107,8 +109,10 @@ class Balances:
             balance = round(vendor.balance(response.json()), 2)
         except HTTPError as exc:
             code = exc.response.status_code
-            why = (f"{vendor.label} refused the key (HTTP {code})." if code in (401, 403)
-                   else f"{vendor.label} answered with HTTP {code}.")
+            if code in (401, 403):
+                why, refused = f"{vendor.label} refused the key (HTTP {code}).", True
+            else:
+                why = f"{vendor.label} answered with HTTP {code}."
         except (KeyError, TypeError, ValueError):
             # Before RequestException: requests' JSON error is both.
             why = f"{vendor.label}'s answer had no balance in it."
@@ -117,9 +121,11 @@ class Balances:
         else:
             self._store.record_balance(vendor.name, balance, now)
             self._failed.pop(vendor.name, None)
+            self._refused.discard(vendor.name)
             return
         logger.warning("%s", why)
         self._failed[vendor.name] = why
+        (self._refused.add if refused else self._refused.discard)(vendor.name)
 
     def read(self, now: datetime | None = None) -> None:
         """Ask every vendor now."""
@@ -172,7 +178,16 @@ class Balances:
     def rows(self, now: datetime | None = None) -> list[dict[str, Any]]:
         """The newest reading of each vendor. Asks nobody."""
         today = (now or datetime.now(EASTERN)).astimezone(EASTERN).date()
-        return [self._row(vendor, today) for vendor in VENDORS]
+        return [{**row, "connection": self._connection(vendor, row)}
+                for vendor in VENDORS for row in [self._row(vendor, today)]]
+
+    def _connection(self, vendor: Vendor, row: dict[str, Any]) -> str:
+        """Whether the vendor accepts the key: working, failing, not_set or unknown."""
+        if not self._key(vendor):
+            return "not_set"
+        if vendor.name in self._refused:
+            return "failing"
+        return "unknown" if row["state"] == "unknown" else "working"
 
     def _row(self, vendor: Vendor, today: Any) -> dict[str, Any]:
         readings = self._readings(vendor)
@@ -194,13 +209,15 @@ class Balances:
             return {**row, "state": "unknown", "note": failed or "It was not read yet.", "last": newest}
 
         row.update(newest)
+        rule = self._reserve(readings)
+        if rule:
+            row["daily_text"] = _amount(vendor.unit, rule[1])
         if balance <= 0:
             return {**row, "state": "empty", "note": "Empty"}
         if vendor.name == "socialdata":
             if balance < LOW_BALANCE_USD:
                 return {**row, "state": "low", "note": "The top-up did not happen"}
             return {**row, "state": "ok", "note": "Tops up automatically at $5"}
-        rule = self._reserve(readings)
         if rule is None:
             return {**row, "state": "unjudged", "note": "Daily use is not known yet"}
         reserve, daily = rule
@@ -208,8 +225,7 @@ class Balances:
         days = f"{left:.1f}".removesuffix(".0") if left < 10 else f"{left:,.0f}"
         days += " day" if days == "1" else " days"
         return {**row, "state": "low" if balance < reserve else "ok",
-                "note": f"About {days} left", "days_text": days,
-                "daily_text": _amount(vendor.unit, daily)}
+                "note": f"About {days} left", "days_text": days}
 
     # --- warning --------------------------------------------------------------
 

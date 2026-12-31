@@ -12,6 +12,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.web
+      args:
+        SITE_COMMIT: ${SITE_COMMIT:-}
     container_name: ai-news-aggregator
     ports:
       - "7100:80"

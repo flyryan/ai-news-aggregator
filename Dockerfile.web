@@ -12,6 +12,8 @@ WORKDIR /frontend
 COPY frontend/package*.json ./
 RUN npm ci
 COPY frontend/ ./
+# The commit these pages come from, or nothing (deploy/rebuild_web.sh).
+ARG SITE_COMMIT
 RUN npm run build
 
 # Stage 2: Serve with nginx (no Python, no Playwright, no scraper deps)

@@ -22,6 +22,7 @@ ORIGIN = "https://admin.aatf.ai"
 AJAX = {"X-Requested-With": "XMLHttpRequest"}
 SIGNED_IN = {"cf-access-jwt-assertion": "good"}
 DATE = "2026-01-02"
+DRAFTS = f"/api/heroes/{DATE}/drafts"
 ENV = {
     "ADMIN_CF_TEAM_DOMAIN": "testteam.cloudflareaccess.com",
     "ADMIN_CF_AUD": "aud",
@@ -72,18 +73,19 @@ class RequestChecksTest(AdminApiCase):
         headers = {}
         for extra in header_sets:
             headers.update(extra)
-        return self.client.request(method, path, headers=headers)
+        body = {"mode": "new"} if path == DRAFTS else None
+        return self.client.request(method, path, headers=headers, json=body)
 
     def test_the_panel_can_read_and_act(self):
         self.assertEqual(200, self.request("GET", "/api/me", SIGNED_IN, AJAX).status_code)
         response = self.request(
-            "POST", "/api/actions/git-sync", SIGNED_IN, AJAX, {"Origin": ORIGIN})
+            "POST", DRAFTS, SIGNED_IN, AJAX, {"Origin": ORIGIN})
         self.assertEqual(200, response.status_code)
         self.start.assert_called_once()
 
     def test_api_calls_without_the_header_are_refused(self):
-        for method, path in (("GET", "/api/me"), ("GET", "/api/audit"),
-                             ("GET", "/api/not-a-route"), ("POST", "/api/actions/git-sync")):
+        for method, path in (("GET", "/api/me"), ("GET", "/api/history"),
+                             ("GET", "/api/not-a-route"), ("POST", DRAFTS)):
             for extra in ({}, {"X-Requested-With": ""}, {"X-Requested-With": "other"}):
                 with self.subTest(path=path, extra=extra):
                     response = self.request(method, path, SIGNED_IN, {"Origin": ORIGIN}, extra)
@@ -91,11 +93,11 @@ class RequestChecksTest(AdminApiCase):
         self.start.assert_not_called()
 
     def test_changes_from_another_origin_are_refused(self):
-        changes = (("POST", "/api/actions/git-sync"), ("POST", f"/api/days/{DATE}/rerun"),
+        changes = (("POST", f"/api/days/{DATE}/rerun"),
                    ("DELETE", "/api/queue/1"), ("DELETE", "/api/reviews/1"),
                    ("POST", "/api/reviews/1/publish"), ("POST", "/api/reviews/1/keep"),
                    ("DELETE", "/api/reviews/1/hero"),
-                   ("POST", f"/api/heroes/{DATE}/drafts"),
+                   ("POST", DRAFTS),
                    ("DELETE", f"/api/heroes/{DATE}/drafts/1"),
                    ("POST", f"/api/heroes/{DATE}/drafts/1/keep"),
                    ("POST", f"/api/heroes/{DATE}/drafts/1/use"),
@@ -113,7 +115,7 @@ class RequestChecksTest(AdminApiCase):
     def test_the_checks_do_not_replace_the_access_token(self):
         self.assertEqual(401, self.request("GET", "/api/me", AJAX).status_code)
         self.assertEqual(401, self.request(
-            "POST", "/api/actions/git-sync", AJAX, {"Origin": ORIGIN}).status_code)
+            "POST", DRAFTS, AJAX, {"Origin": ORIGIN}).status_code)
         self.assertEqual(401, self.request("GET", "/admin").status_code)
 
     def test_health_needs_nothing(self):
@@ -130,12 +132,13 @@ class DevOriginTest(AdminApiCase):
     env = {"ADMIN_ORIGIN": "http://localhost:5173, http://127.0.0.1:8200/"}
 
     def test_the_configured_origins_replace_the_default(self):
-        for origin, expected in (("http://localhost:5173", 200), ("http://127.0.0.1:8200", 200),
-                                 (ORIGIN, 403)):
+        for origin, refused in (("http://localhost:5173", False), ("http://127.0.0.1:8200", False),
+                                (ORIGIN, True)):
             with self.subTest(origin):
                 response = self.client.post(
-                    "/api/actions/git-sync", headers={**SIGNED_IN, **AJAX, "Origin": origin})
-                self.assertEqual(expected, response.status_code)
+                    DRAFTS, json={"mode": "new"},
+                    headers={**SIGNED_IN, **AJAX, "Origin": origin})
+                self.assertEqual(refused, response.status_code == 403)
 
 
 class OriginSettingTest(unittest.TestCase):

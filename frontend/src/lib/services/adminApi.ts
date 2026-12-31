@@ -1,13 +1,12 @@
 import { writable } from 'svelte/store';
 import type {
-	ActionSpec,
-	ActionStatus,
-	AuditEntry,
+	Accounts,
 	Balance,
 	DayList,
 	DayRuns,
 	HeroPage,
 	HistoryEntry,
+	HostJob,
 	Job,
 	ReportDay,
 	Rerun,
@@ -18,6 +17,8 @@ import type {
 	RunState,
 	SourceDay,
 	SourceGrid,
+	SystemButton,
+	SystemScreen,
 	TodayScreen
 } from '$lib/types/admin';
 
@@ -79,21 +80,12 @@ export const getSources = (days: number) => get<SourceGrid>(`/api/sources?days=$
 export const getSourceDay = (source: string, date: string) =>
 	get<SourceDay>(`/api/sources/${encodeURIComponent(source)}/${encodeURIComponent(date)}`);
 
-export const getActions = () => get<{ actions: ActionSpec[] }>('/api/actions');
-export const getAudit = (limit = 50) => get<{ actions: AuditEntry[] }>(`/api/audit?limit=${limit}`);
-
-export const runAction = (action: string, arg?: string) =>
-	post<{ unit: string; started: boolean }>(
-		`/api/actions/${action}${arg ? `?arg=${encodeURIComponent(arg)}` : ''}`
-	);
-
-export const getActionStatus = (unit: string) =>
-	get<ActionStatus>(`/api/actions/status/${encodeURIComponent(unit)}`);
-
-export const getActionLogs = (unit: string, lines = 200) =>
-	get<{ unit: string; lines: string[] }>(
-		`/api/actions/logs/${encodeURIComponent(unit)}?lines=${lines}`
-	);
+export const getSystem = () => get<SystemScreen>('/api/system');
+export const startHostJob = (button: SystemButton) => post<HostJob>(`/api/system/${button}`);
+/** Asks the vendors and GitHub now. */
+export const getAccounts = () => get<Accounts>('/api/accounts');
+/** What a job printed so far. */
+export const getJob = (id: number) => get<HostJob & { output: string[] }>(`/api/jobs/${id}`);
 
 /** Who is signed in. */
 export const getMe = () => get<{ email: string }>('/api/me');

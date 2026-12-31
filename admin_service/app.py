@@ -31,7 +31,7 @@ from pydantic import BaseModel
 
 from datetime import date as Date, datetime
 
-from .actions import ACTIONS, ActionError, ActionRunner
+from .actions import ACTIONS, ActionRunner
 from .activity import Activity
 from .auth import CF_JWT_HEADER, AccessVerifier, AuthError, NotAuthorized, Principal
 from .balances import Balances
@@ -43,6 +43,7 @@ from .reports import EASTERN, SOURCES, Reports
 from .reruns import Reruns
 from .runs import Runs
 from .store import AdminStore
+from .system import System
 from .today import attention, run_state, unchecked
 
 logger = logging.getLogger("admin_service")
@@ -111,6 +112,7 @@ def create_app(
     reruns = Reruns(settings, store, runner, github, runs, reports, balances)
     heroes.reviews = reruns
     activity = Activity(store, github, runs, reruns)
+    system = System(settings, store, runner, github)
 
     def _reap() -> None:
         # The previous admin service left 2.4 GB of orphaned worktrees behind;
@@ -152,6 +154,10 @@ def create_app(
                 except Exception:  # noqa: BLE001 - the next round tries again
                     logger.exception("the queue of re-runs could not be followed")
                 try:
+                    await asyncio.to_thread(system.follow)
+                except Exception:  # noqa: BLE001 - as above
+                    logger.exception("the host jobs could not be followed")
+                try:
                     await asyncio.wait_for(queue_changed.wait(), 30)
                 except asyncio.TimeoutError:
                     pass
@@ -182,6 +188,7 @@ def create_app(
     app.state.reruns = reruns
     app.state.runs = runs
     app.state.github = github
+    app.state.system = system
 
     @app.middleware("http")
     async def check_request(request: Request, call_next):
@@ -254,13 +261,6 @@ def create_app(
             "subject": principal.subject,
         }
 
-    @app.get("/api/audit")
-    def audit(
-        limit: int = 50, principal: Principal = Depends(require_principal)
-    ) -> dict:
-        limit = max(1, min(limit, 500))
-        return {"actions": store.recent_actions(limit)}
-
     # --- Today, Days and Sources ----------------------------------------------
 
     def _checked_date(value: str) -> str:
@@ -330,58 +330,20 @@ def create_app(
             raise HTTPException(status_code=400, detail="Unknown source.")
         return reports.source_day(source, _checked_date(date))
 
-    # --- privileged actions -------------------------------------------------
+    # --- System ----------------------------------------------------------------
 
-    @app.get("/api/actions")
-    def list_actions(principal: Principal = Depends(require_principal)) -> dict:
-        return {
-            "actions": [
-                {
-                    "name": spec.name,
-                    "description": spec.description,
-                    "needs_arg": spec.needs_arg,
-                    "danger": spec.danger,
-                }
-                for spec in ACTIONS.values()
-                # Internal actions have a screen of their own with a review;
-                # listing them here would offer a raw id text box.
-                if not spec.internal
-            ]
-        }
+    @app.get("/api/system")
+    def show_system(principal: Principal = Depends(require_principal)) -> dict:
+        return system.state()
 
-    @app.post("/api/actions/{action}")
-    def run_action(
-        action: str,
-        arg: str | None = None,
-        principal: Principal = Depends(require_principal),
-    ) -> dict:
-        if action in ACTIONS and ACTIONS[action].internal:
-            raise HTTPException(status_code=400, detail=f"{action} is not started from here.")
-        try:
-            unit = runner.start(action, principal.email, arg)
-        except ActionError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return {"unit": unit, "started": True}
+    @app.post("/api/system/{button}")
+    def press_system_button(button: str, principal: Principal = Depends(require_person)) -> dict:
+        return system.start(button, principal.email)
 
-    @app.get("/api/actions/status/{unit}")
-    def action_status(
-        unit: str, principal: Principal = Depends(require_principal)
-    ) -> dict:
-        state = runner.status(unit)
-        return {
-            "unit": state.unit,
-            "active_state": state.active_state,
-            "result": state.result,
-            "exit_code": state.exit_code,
-            "finished": state.finished,
-            "succeeded": state.succeeded,
-        }
-
-    @app.get("/api/actions/logs/{unit}")
-    def action_logs(
-        unit: str, lines: int = 200, principal: Principal = Depends(require_principal)
-    ) -> dict:
-        return {"unit": unit, "lines": runner.logs(unit, lines)}
+    @app.get("/api/accounts")
+    def show_accounts(principal: Principal = Depends(require_principal)) -> dict:
+        balances.read()
+        return {"balances": balances.rows(), "github": github.token()}
 
     # --- heroes ---------------------------------------------------------------
 
@@ -512,6 +474,7 @@ def create_app(
     def show_history(limit: int = 50, principal: Principal = Depends(require_principal)) -> dict:
         heroes.settle()
         reruns.settle()
+        system.settle()
         return activity.history(max(1, limit))
 
     # --- jobs -----------------------------------------------------------------
@@ -523,27 +486,21 @@ def create_app(
         """Recent jobs, or with ?running=1 what is queued or running now."""
         heroes.settle()
         reruns.settle()
+        system.settle()
         jobs = store.jobs(running=running, limit=50)
-        if running:
-            # The other actions are not jobs yet; systemd knows if they run.
-            for name, spec in ACTIONS.items():
-                if spec.needs_arg:
-                    continue
-                state = runner.status(spec.unit)
-                if state.active_state != "unknown" and not state.finished:
-                    jobs.append({"id": None, "action": name, "target": None,
-                                 "started_at": None, "state": "running"})
-        return {"jobs": jobs}
+        return {"jobs": jobs + system.started_elsewhere() if running else jobs}
 
     @app.get("/api/jobs/{job_id}")
     def show_job(job_id: int, principal: Principal = Depends(require_principal)) -> dict:
         heroes.settle()
         reruns.settle()
+        system.settle()
         job = store.job(job_id)
         if job is None:
             raise HTTPException(status_code=404, detail="No such job.")
-        output = heroes.output(job) if job["action"] in ACTIONS else []
-        return {**job, "output": output}
+        if job["action"] in system.ACTIONS:
+            return {**job, "output": system.output(job)}
+        return {**job, "output": heroes.output(job) if job["action"] in ACTIONS else []}
 
     # `private`: Cloudflare is in front of this address and keeps images.
     _PRIVATE = {"Cache-Control": "private"}

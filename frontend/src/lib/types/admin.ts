@@ -86,6 +86,8 @@ export interface Balance {
 	note: string;
 	days_text: string | null;
 	daily_text: string | null;
+	/** Whether the vendor accepts the key. */
+	connection: Connection;
 }
 
 export interface TodayScreen {
@@ -156,31 +158,61 @@ export interface RunJob {
 	steps: RunStep[];
 }
 
-export interface ActionSpec {
-	name: string;
-	description: string;
-	needs_arg: boolean;
-	danger: 'low' | 'medium' | 'high';
+/** One of the three jobs of the System screen. Its number is null when it was
+ * started somewhere else, such as by the nightly sync. */
+export interface HostJob {
+	id: number | null;
+	action: 'rebuild-web' | 'git-sync' | 'admin-redeploy';
+	target: null;
+	/** "unknown": it ended, and the host kept no record of how. */
+	state: 'running' | 'succeeded' | 'failed' | 'unknown';
+	reason: string;
+	started_at: string | null;
+	finished_at: string | null;
 }
 
-export interface ActionStatus {
-	unit: string;
-	active_state: string;
-	result: string;
-	exit_code: number | null;
-	finished: boolean;
-	succeeded: boolean;
+/** Null means that it could not be read, never that all is well. */
+export interface SystemScreen {
+	site: {
+		/** What the host has, and the newest on main. */
+		commit: string | null;
+		main: string | null;
+		/** Why GitHub did not say what main has. */
+		error: string | null;
+		/** The newest commit, when its signature was not accepted. */
+		refused: string | null;
+		pages: { built: string | null; waiting: number | null; answered: boolean };
+		deploy: {
+			at: string;
+			commit: string | null;
+			signature: 'accepted' | 'refused' | 'bypassed' | null;
+			mirror: 'pushed' | 'started' | null;
+			ended: boolean;
+		} | null;
+		log_read: boolean;
+	};
+	panel: {
+		service: { current: boolean | null; commit: string | null };
+		pages: { built: string | null; same: boolean | null };
+	};
+	jobs: Record<SystemButton, HostJob | null>;
+	attention: AttentionItem[];
+	unchecked: string[];
 }
 
-export interface AuditEntry {
-	id: number;
-	ts: string;
-	principal: string;
-	action: string;
-	target: string | null;
-	outcome: string;
-	detail: string;
+export type SystemButton = 'rebuild' | 'sync' | 'update-panel';
+
+export interface Accounts {
+	balances: Balance[];
+	github: {
+		state: Connection;
+		/** A time, "none" when GitHub reported no end, or "unreadable". */
+		expires: string | null;
+		reason: string | null;
+	};
 }
+
+export type Connection = 'working' | 'failing' | 'not_set' | 'unknown';
 
 /** What a draft was made from. */
 export type HeroStart =

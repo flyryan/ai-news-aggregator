@@ -25,7 +25,7 @@ class ConcurrentRequestsTest(unittest.TestCase):
                 list(threads.map(work, range(300)))
             self.assertEqual(store.jobs(running=True), [])
             self.assertEqual(len(store.jobs()), 300)
-            self.assertEqual(len(store.recent_actions(limit=1000)), 300)
+            self.assertEqual(len(store.history(limit=1000)), 300)
 
 
 if __name__ == "__main__":

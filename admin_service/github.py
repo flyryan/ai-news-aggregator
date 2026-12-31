@@ -15,6 +15,7 @@ import io
 import logging
 import zipfile
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -40,6 +41,16 @@ class GitHubError(RuntimeError):
     def __init__(self, message: str, *, uncertain: bool = False, gone: bool = False) -> None:
         super().__init__(message)
         self.uncertain, self.gone = uncertain, gone
+
+
+def _expiry(said: str | None) -> str:
+    if not said:
+        return "none"
+    try:
+        # "2027-03-30 12:00:00 UTC", or with an offset such as -0500.
+        return datetime.strptime(said.replace("UTC", "+0000"), "%Y-%m-%d %H:%M:%S %z").isoformat()
+    except ValueError:
+        return "unreadable"
 
 
 def _run(run: dict[str, Any]) -> dict[str, Any]:
@@ -133,6 +144,36 @@ class GitHubClient:
                               gone=response.status_code == 404)
         return response.json()
 
+    def head(self) -> str:
+        """The newest commit on main."""
+        return str(self._get("/git/ref/heads/main")["object"]["sha"])
+
+    def token(self) -> dict[str, Any]:
+        """Whether GitHub accepts the token, and when it ends. Never the token.
+
+        state: working, failing, not_set, or unknown when GitHub gave no answer
+        about it. expires: an ISO time, "none" when GitHub reported no end, or
+        "unreadable".
+        """
+        if not self._token:
+            return {"state": "not_set", "expires": None, "reason": None}
+        try:
+            response = httpx.get(f"{API}/repos/{self._repo}", headers=self._headers(),
+                                 timeout=self._timeout)
+        except httpx.HTTPError:
+            return {"state": "unknown", "expires": None, "reason": "GitHub did not answer."}
+        code = response.status_code
+        limited = code == 429 or (code == 403 and "rate limit" in response.text.lower())
+        if code in (401, 403, 404) and not limited:
+            why = ("GitHub refused the token." if code == 401
+                   else "The token does not open this repository.")
+            return {"state": "failing", "expires": None, "reason": f"{why} (HTTP {code})"}
+        if code >= 400:
+            return {"state": "unknown", "expires": None, "reason": "GitHub's rate limit is reached."
+                    if limited else f"GitHub answered with HTTP {code}."}
+        return {"state": "working", "reason": None, "expires": _expiry(
+            response.headers.get("github-authentication-token-expiration"))}
+
     def list_runs(self, workflow: str = "daily-pipeline.yml", limit: int = 30,
                   **where: str) -> list[dict]:
         payload = self._get(f"/actions/workflows/{workflow}/runs", per_page=limit, **where)
@@ -150,7 +191,6 @@ class GitHubClient:
             if not started or not completed:
                 return None
             try:
-                from datetime import datetime
                 a = datetime.fromisoformat(started.replace("Z", "+00:00"))
                 b = datetime.fromisoformat(completed.replace("Z", "+00:00"))
                 return max(0, int((b - a).total_seconds()))

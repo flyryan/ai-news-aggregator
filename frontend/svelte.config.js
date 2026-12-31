@@ -13,6 +13,8 @@ const config = {
 			precompress: false,
 			strict: true
 		}),
+		// Served as /_app/version.json. Without a commit it is the time of the build.
+		version: { name: process.env.SITE_COMMIT || Date.now().toString() },
 		paths: {
 			base: ''
 		},

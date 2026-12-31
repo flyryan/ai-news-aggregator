@@ -87,16 +87,16 @@ export function publishSteps(publish: HeroPublish): Step[] {
 const JOBS: Record<string, string> = {
 	'hero-regen': 'Making a hero draft',
 	'publish-hero': 'Publishing the hero',
-	'rebuild-web': 'Rebuilding the public site',
-	'git-sync': "Updating the site's copy of the repository",
-	'admin-redeploy': 'Updating this panel'
+	'rebuild-web': 'Rebuilding the site',
+	'git-sync': 'Syncing the site with main',
+	'admin-redeploy': 'Updating the panel'
 };
 
 /** One entry of the strip under the header. */
 export function jobText(job: Job, now = new Date()): { text: string; href: string | null } {
 	const text = JOBS[job.action] ?? job.action;
 	const date = job.target?.match(/^\d{4}-\d{2}-\d{2}/)?.[0];
-	if (!date) return { text, href: null };
+	if (!date) return { text, href: text === job.action ? null : '/admin/system' };
 	const review = job.inputs?.review ? `&review=${job.inputs.review}` : '';
 	return {
 		text: `${text} for ${review ? 'the new ' : ''}${shortDate(date, now)}`,

@@ -518,11 +518,9 @@ class JobsTest(HeroCase):
     def test_the_hero_jobs_cannot_be_started_around_the_review(self):
         self.draft(b"draft one")
         for action in ("hero-regen", "publish-hero", "publish-rerun"):
-            response = self.client.post(f"/api/actions/{action}?arg={DATE}-001")
-            self.assertEqual(400, response.status_code)
+            response = self.client.post(f"/api/system/{action}?arg={DATE}-001")
+            self.assertEqual(404, response.status_code)
         self.assertEqual(1, len(self.host.started))
-        names = [a["name"] for a in self.client.get("/api/actions").json()["actions"]]
-        self.assertNotIn("hero-regen", names)
 
     def test_a_service_token_can_read_and_not_change(self):
         self.draft(b"draft one")

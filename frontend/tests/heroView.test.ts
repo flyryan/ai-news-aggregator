@@ -105,6 +105,6 @@ test('the strip names the work and leads to it', () => {
 		text: 'Publishing the hero for Dec 30',
 		href: '/admin/hero?date=2026-12-30'
 	});
-	assert.deepEqual(job('rebuild-web', null), { text: 'Rebuilding the public site', href: null });
+	assert.deepEqual(job('rebuild-web', null), { text: 'Rebuilding the site', href: '/admin/system' });
 	assert.deepEqual(job('something-new', null), { text: 'something-new', href: null });
 });

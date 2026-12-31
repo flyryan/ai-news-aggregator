@@ -14,7 +14,7 @@ export const runningJobs = writable<Job[] | null>([]);
  * could not be read. */
 export const queue = writable<Rerun[] | null | undefined>(undefined);
 
-const RUNNING_MS = 5_000;
+export const RUNNING_MS = 5_000;
 const IDLE_MS = 30_000;
 
 let timer: ReturnType<typeof setTimeout> | undefined;

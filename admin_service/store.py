@@ -139,12 +139,6 @@ class AdminStore:
         )
         return int(cursor.lastrowid)
 
-    def recent_actions(self, limit: int = 50) -> list[dict[str, Any]]:
-        rows = self._read(
-            "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)
-        )
-        return [dict(row) for row in rows]
-
     # --- jobs -------------------------------------------------------------
 
     def start_job(

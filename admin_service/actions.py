@@ -11,15 +11,18 @@ treating silence as success is how a broken deploy gets reported green.
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 from .store import AdminStore
 
-__all__ = ["ACTIONS", "ActionSpec", "ActionStatus", "ActionRunner", "ActionError"]
+__all__ = ["ACTIONS", "ActionSpec", "ActionStatus", "ActionRunner", "ActionError", "UnitRun"]
 
 logger = logging.getLogger("admin_service.actions")
 
@@ -32,60 +35,18 @@ class ActionError(RuntimeError):
 
 @dataclass(frozen=True)
 class ActionSpec:
-    name: str
     unit: str
-    needs_arg: bool
-    description: str
-    danger: str  # "low" | "medium" | "high" -- drives UI confirmation
-    internal: bool = False  # driven by a dedicated flow, hidden from the generic action list
+    needs_arg: bool = False
 
 
 ACTIONS: dict[str, ActionSpec] = {
-    "rebuild-web": ActionSpec(
-        name="rebuild-web",
-        unit="aatf-rebuild-web.service",
-        needs_arg=False,
-        description="Rebuild and restart the public site container",
-        danger="high",  # replaces the only container serving news.aatf.ai
-    ),
-    "git-sync": ActionSpec(
-        name="git-sync",
-        unit="aatf-git-sync.service",
-        needs_arg=False,
-        description="Sync the host checkout to a verified origin/main",
-        danger="medium",
-    ),
-    "hero-regen": ActionSpec(
-        name="hero-regen",
-        unit="aatf-hero-regen@{arg}.service",
-        needs_arg=True,  # the draft id, YYYY-MM-DD-NNN
-        description="Make a hero draft",
-        danger="medium",  # spends an image-model call
-        internal=True,  # the Hero screen drives this
-    ),
-    "publish-hero": ActionSpec(
-        name="publish-hero",
-        unit="aatf-publish-hero@{arg}.service",
-        needs_arg=True,  # the draft id
-        description="Publish a reviewed hero draft to the live site",
-        danger="high",  # signed commit to main; deploys to the public site
-        internal=True,  # the Hero screen drives this, with its own confirm
-    ),
-    "admin-redeploy": ActionSpec(
-        name="admin-redeploy",
-        unit="aatf-admin-redeploy.service",
-        needs_arg=False,
-        description="Re-sync and restart the admin service itself",
-        danger="medium",
-    ),
-    "publish-rerun": ActionSpec(
-        name="publish-rerun",
-        unit="aatf-publish-rerun@{arg}.service",
-        needs_arg=True,  # the re-run, YYYY-MM-DD-NNN
-        description="Publish a reviewed re-run to the live site",
-        danger="high",  # signed commit to main; deploys to the public site
-        internal=True,  # the review screen drives this, with its own confirm
-    ),
+    "rebuild-web": ActionSpec("aatf-rebuild-web.service"),
+    "git-sync": ActionSpec("aatf-git-sync.service"),
+    "admin-redeploy": ActionSpec("aatf-admin-redeploy.service"),
+    # These take the id of a draft or re-run, YYYY-MM-DD-NNN.
+    "hero-regen": ActionSpec("aatf-hero-regen@{arg}.service", needs_arg=True),
+    "publish-hero": ActionSpec("aatf-publish-hero@{arg}.service", needs_arg=True),
+    "publish-rerun": ActionSpec("aatf-publish-rerun@{arg}.service", needs_arg=True),
 }
 
 
@@ -100,6 +61,37 @@ class ActionStatus:
     @property
     def succeeded(self) -> bool:
         return self.finished and self.result == "success" and (self.exit_code in (0, None))
+
+
+# What systemd writes to the journal about a unit: systemd's sd-messages.h.
+_STARTING = "7d4958e842da4a758f6c1cdc7b36dcc5"
+_STARTED = "39f53479d3a045ac8e11786248231fbf"  # for a oneshot unit: it ended well
+_FAILED = "be02cf6855d2428ba40df7e9d022f03d"
+_FAILURE_RESULT = "d9b373ed55a64feb8242e02dbe79a49c"
+
+_JOURNAL_ENTRIES = 2000
+_COLOUR = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+@dataclass(frozen=True)
+class UnitRun:
+    """One run of a unit, as the journal recorded it.
+
+    `outcome` is None when there is no record of an end. That is never the same
+    as a success: a unit that is unloaded reads as successful in systemd even if
+    it never ran.
+    """
+
+    outcome: str | None  # succeeded | failed | None
+    result: str  # exit-code | timeout | oom-kill | signal | ... for a failed one
+    lines: list[str]  # what it printed
+
+
+def _message(entry: dict[str, Any]) -> str:
+    said = entry.get("MESSAGE")
+    if isinstance(said, list):  # how the journal gives text with control characters
+        said = bytes(said).decode("utf-8", "replace")
+    return _COLOUR.sub("", said or "").rstrip()
 
 
 class ActionRunner:
@@ -207,3 +199,46 @@ class ActionRunner:
         if completed.returncode != 0:
             return [f"could not read journal for {unit}: {completed.stderr.strip()[:200]}"]
         return completed.stdout.splitlines()
+
+    def run_since(self, unit: str, since: str) -> UnitRun:
+        """The first run of a unit that began at or after an ISO time."""
+        nothing = UnitRun(None, "", [])
+        if shutil.which("journalctl") is None:
+            return nothing
+        began = int(datetime.fromisoformat(since).timestamp())
+        try:
+            completed = subprocess.run(
+                ["journalctl", "-u", unit, f"--since=@{began}", "-n", str(_JOURNAL_ENTRIES),
+                 "--no-pager", "--output=json", "--output-fields=MESSAGE,MESSAGE_ID,"
+                 "INVOCATION_ID,_SYSTEMD_INVOCATION_ID,UNIT_RESULT"],
+                capture_output=True, text=True, timeout=20, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return nothing
+        entries = []
+        for line in completed.stdout.splitlines():
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            entries.append((entry.get("INVOCATION_ID") or entry.get("_SYSTEMD_INVOCATION_ID"), entry))
+
+        run = next((name for name, entry in entries if entry.get("MESSAGE_ID") == _STARTING), None)
+        if run is None and len(entries) >= _JOURNAL_ENTRIES:
+            run = entries[-1][0]  # it printed so much that its start is no longer among them
+        if run is None:
+            return nothing
+        outcome, result, lines = None, "", []
+        for name, entry in entries:
+            if name != run:
+                continue
+            kind = entry.get("MESSAGE_ID")
+            if kind == _STARTED:
+                outcome = "succeeded"
+            elif kind == _FAILED:
+                outcome = "failed"
+            elif kind == _FAILURE_RESULT:
+                outcome, result = "failed", str(entry.get("UNIT_RESULT") or "")
+            elif "INVOCATION_ID" not in entry and _message(entry):
+                lines.append(_message(entry))
+        return UnitRun(outcome, result, lines)

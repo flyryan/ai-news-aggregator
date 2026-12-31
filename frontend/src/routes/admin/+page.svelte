@@ -6,7 +6,7 @@
 	import QueueList from '$lib/components/admin/QueueList.svelte';
 	import RecentDays from '$lib/components/admin/RecentDays.svelte';
 	import RerunButton from '$lib/components/admin/RerunButton.svelte';
-	import { getRunState, getToday, readBalances } from '$lib/services/adminApi';
+	import { getRunState, getSystem, getToday, readBalances } from '$lib/services/adminApi';
 	import { easternTime, shortDate } from '$lib/services/heroView';
 	import { Loader, keepFresh } from '$lib/services/loader.svelte';
 	import { allClear, todayNotice } from '$lib/services/reportView';
@@ -15,12 +15,23 @@
 	const today = new Loader(getToday);
 	/** GitHub, which may be slow or away, holds nothing else up. */
 	const run = new Loader(getRunState);
+	/** The versions of the site and the panel. */
+	const system = new Loader(getSystem);
 	/** A phone shows the first entry until asked for the others. */
 	let showAll = $state(false);
 
-	const items = $derived([...(run.data?.attention ?? []), ...(today.data?.attention ?? [])]);
+	const items = $derived([
+		...(run.data?.attention ?? []),
+		...(today.data?.attention ?? []),
+		...(system.data?.attention ?? [])
+	]);
 	/** What GitHub says is unknown until it answered, and when it did not. */
 	const runUnread = $derived(!!run.error || run.data?.state === 'unknown');
+	const unread = $derived([
+		...(runUnread ? ['the daily run'] : []),
+		...(system.error ? ['the versions of the site and the panel'] : (system.data?.unchecked ?? []))
+	]);
+	const asking = $derived((!run.data && !run.error) || (!system.data && !system.error));
 
 	/** Whether the daily run, or one that the watchdog started, makes this report now. */
 	const made = (date: string) =>
@@ -48,7 +59,8 @@
 		// The stored readings are on the screen meanwhile. If this fails, they stay
 		// there with their time.
 		readBalances().then(today.load, () => {});
-		return keepFresh(today, run);
+		system.load();
+		return keepFresh(today, run, system);
 	});
 </script>
 
@@ -81,7 +93,7 @@
 {/snippet}
 
 {#snippet attention(screen: TodayScreen)}
-	{@const clear = allClear(screen.unchecked, runUnread ? ['the daily run'] : [])}
+	{@const clear = allClear(screen.unchecked, unread)}
 	{#each items as item, i}{@render entry(item, i === 0)}{/each}
 	{#if items.length > 1 && !showAll}
 		<div class="it row sp more">
@@ -93,16 +105,16 @@
 		</div>
 	{/if}
 	{#if !items.length}
-		{#if run.data === null && !run.error}
-			<p class="it s" role="status">Asking GitHub about the daily run…</p>
+		{#if asking}
+			<p class="it s" role="status">Checking the daily run and the site…</p>
 		{:else if clear.clear}
 			<p class="it row"><span class="row ok"><Icon name="ok" /></span><b>{clear.text}</b></p>
 		{:else}
 			<p class="it s">{clear.text}.</p>
 		{/if}
-	{:else if screen.unchecked.length || runUnread}
+	{:else if screen.unchecked.length || unread.length}
 		<p class="it s unread">
-			Not checked: {[...(runUnread ? ['the daily run'] : []), ...screen.unchecked].join(', ')}.
+			Not checked: {[...unread, ...screen.unchecked].join(', ')}.
 		</p>
 	{/if}
 {/snippet}
@@ -170,8 +182,6 @@
 						<h2>Recent days</h2>
 						<RecentDays days={screen.recent} />
 					</section>
-					<!-- Until System has them. -->
-					<p><a class="lnk" href="/admin/tools">Site and panel actions</a></p>
 				</aside>
 			</div>
 		{/snippet}

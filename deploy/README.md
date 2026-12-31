@@ -76,7 +76,7 @@ It is safe to run again. It installs the user, folders, `sudo` rule and units, a
 ## Update the service
 
 ```bash
-# on the host; the panel's admin-redeploy action starts the same unit
+# on the host; "Update panel" on the panel's System screen starts the same unit
 sudo systemctl start aatf-admin-redeploy && echo updated
 journalctl -u aatf-admin-redeploy -n 20 --no-pager -o cat
 ```
@@ -92,6 +92,22 @@ sudo deploy/update_admin_service.sh --rollback
 A rollback does not change the panel's database or the other units. If the earlier version does not work either, the one that was running is started again.
 
 Before the first update of this kind, the service ran straight from `/opt/aatf-admin`. Those files (`admin_service/`, `scripts/` and `venv/` directly in that folder) stay as the version to go back to, and can be deleted after the second successful update.
+
+## System screen
+
+`admin.aatf.ai/admin/system` shows which versions run, and starts three units:
+
+| Button | Unit | What it does |
+|--------|------|--------------|
+| Sync now | `aatf-git-sync` | Resets the checkout to the newest commit on `main`, if its signature is accepted |
+| Rebuild site | `aatf-rebuild-web` | Builds the web image from the checkout, swaps the container if the build worked, and copies the pages to the panel. It does not sync first |
+| Update panel | `aatf-admin-redeploy` | Installs the service from the checkout, as described above |
+
+Each start is a numbered job in the panel's history. Its result comes from the journal of the unit, so the service user has to be in the group `systemd-journal`, which `setup_admin_service.sh` takes care of. A unit that ended without a record there is shown as unknown, not as a success. The nightly sync and the rebuild webhook start the same units. They show as running, but they are not jobs in the history.
+
+`rebuild_web.sh` gives the build the newest commit that changed anything the pages are built from. The site and the panel serve it at `/_app/version.json`. An image that was built in another way has a time there, and the screen says that it does not know the commit. `update_admin_service.sh` keeps the commit of a release in the file `commit` of its folder.
+
+The last deploy is read from the end of `logs/deploy.log`.
 
 ## Nightly sync
 
@@ -124,4 +140,4 @@ Add `hero` to write to `hero.env` instead, or `admin hero` for both files:
 ssh -t ubuntu@"$AWS_HOST" sudo /home/ubuntu/ai-news-aggregator/deploy/set_admin_key.py OPENROUTER_API_KEY admin hero
 ```
 
-In `admin.env`, `SOCIALDATA_API_KEY`, `SCRAPECREATORS_API_KEY` and `OPENROUTER_API_KEY` let the panel read the balances. Without a key, that balance says "Not connected". With `PIPELINE_ALERT_TOKEN` there too, the panel sends one alert a day while the OpenRouter balance is low or empty.
+In `admin.env`, `SOCIALDATA_API_KEY`, `SCRAPECREATORS_API_KEY` and `OPENROUTER_API_KEY` let the panel read the balances. Without a key, Today says "Not connected" for that balance, and System says "Not set". `ADMIN_GITHUB_TOKEN` starts re-runs and reads logs. System shows whether GitHub accepts it and when it expires. With `PIPELINE_ALERT_TOKEN` there too, the panel sends one alert a day while the OpenRouter balance is low or empty.
