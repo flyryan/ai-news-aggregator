@@ -85,6 +85,18 @@ test('the dialog says what Reddit uses, or that it is not known', () => {
 	assert.match(view.redditLine({ daily: null, left: null }), /is not known/);
 });
 
+test('the dialog says that Reddit may be thin, only for a date more than two days old', () => {
+	for (const date of ['2026-12-30', '2026-12-29', '2026-12-28']) {
+		assert.equal(view.thinRedditLine(date, NOW), null);
+	}
+	assert.equal(
+		view.thinRedditLine('2026-12-27', NOW),
+		'This date is more than two days old, so Reddit may come back with fewer posts than usual.'
+	);
+	// 11 PM in the East, when it is already the next day in UTC.
+	assert.equal(view.thinRedditLine('2026-12-27', new Date('2026-12-30T04:00:00Z')), null);
+});
+
 test('the dialog says what is ahead', () => {
 	const offer = { date: '2026-12-30', ahead: [], hold: null, error: null, live: true, costs: null, reddit: { daily: null, left: null } };
 	assert.equal(view.waitLine(offer), null);

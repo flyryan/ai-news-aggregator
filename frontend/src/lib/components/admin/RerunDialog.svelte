@@ -5,7 +5,7 @@
 	import { askForRerun, getRerunOffer } from '$lib/services/adminApi';
 	import { longDate } from '$lib/services/heroView';
 	import { Loader } from '$lib/services/loader.svelte';
-	import { costLine, redditLine, waitLine } from '$lib/services/rerunView';
+	import { costLine, redditLine, thinRedditLine, waitLine } from '$lib/services/rerunView';
 	import { refreshJobs } from '$lib/stores/adminStatus';
 
 	let { date }: { date: string } = $props();
@@ -44,6 +44,7 @@
 		<Block loader={offer} what="What it costs and what is ahead of it">
 			{#snippet children(data)}
 				{@const wait = waitLine(data)}
+				{@const thin = thinRedditLine(date)}
 				<ul>
 					<li>Every source is collected again, and a new hero is made.</li>
 					<li>
@@ -52,6 +53,7 @@
 					</li>
 					<li>{costLine(data.costs)}</li>
 					<li>{redditLine(data.reddit)}</li>
+					{#if thin}<li>{thin}</li>{/if}
 					{#if wait}<li>{wait}</li>{/if}
 				</ul>
 			{/snippet}

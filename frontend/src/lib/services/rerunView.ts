@@ -136,6 +136,15 @@ export function redditLine({ daily, left }: RerunOffer['reddit']): string {
 	return 'Reddit uses credits. How many are left is not known.';
 }
 
+/** Reddit is read from the newest post back, and only so far. The gatherer warns
+ * about the same thing in its log. */
+export function thinRedditLine(date: string, now = new Date()): string | null {
+	const today = now.toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
+	return (Date.parse(today) - Date.parse(date)) / 86_400_000 > 2
+		? 'This date is more than two days old, so Reddit may come back with fewer posts than usual.'
+		: null;
+}
+
 /** What is ahead of it, or null when it starts right away. */
 export function waitLine(offer: RerunOffer): string | null {
 	if (offer.ahead.length) return `It starts after ${list(offer.ahead)}.`;
