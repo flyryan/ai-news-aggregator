@@ -80,7 +80,7 @@
 	<span class="value">
 		{#if tone !== 'none'}
 			<span class="row {tone}">
-				<Icon name={tone === 'ok' ? 'ok' : tone === 'bad' ? 'failed' : 'warning'} />
+				<Icon name={tone === 'ok' ? 'ok' : tone === 'bad' ? 'failed' : 'alert'} />
 			</span>
 		{/if}
 		<span>{text}</span>
@@ -183,12 +183,12 @@
 						{#each accountRows(read) as row (row.name)}
 							<tr>
 								<td class="name"><b>{row.name}</b><br /><small>{row.use}</small></td>
-								<td class="balance" class:none={row.balance === null}>
+								<td class="balance" class:nil={row.balance === null}>
 									{#if row.balance === 'Unknown'}
 										<span class="s">Unknown</span>
 									{:else}<b class={row.tone}>{row.balance ?? ''}</b>{/if}
 								</td>
-								<td class="recent" class:none={row.recent === null}>
+								<td class="recent" class:nil={row.recent === null}>
 									<span class:s={row.recent === 'Unknown'}>{row.recent ?? ''}</span>
 								</td>
 								<td class="next">
@@ -202,7 +202,7 @@
 										<span class="s">{row.connection.text}</span>
 									{:else}{@render value(row.connection)}{/if}
 								</td>
-								<td class="link" class:none={!row.link}>
+								<td class="link" class:nil={!row.link}>
 									{#if row.link}
 										<a class="btn" href={row.link.href} target="_blank" rel="noopener">
 											{row.link.label}<span class="sr-only"> for {row.name}</span>
@@ -241,8 +241,8 @@
 		display: grid;
 		grid-template-columns: 154px minmax(0, 1fr);
 		gap: 16px;
-		align-items: baseline;
 		padding: 8px 0;
+		line-height: 22px;
 		border-top: 1px solid var(--ln);
 	}
 	dt {
@@ -255,7 +255,7 @@
 	}
 	.value > .row {
 		align-self: start;
-		height: 1.45em;
+		height: 22px;
 	}
 	.refusal,
 	.elsewhere {
@@ -311,14 +311,14 @@
 			display: block;
 		}
 		thead,
-		.none {
+		td.nil {
 			display: none;
 		}
 		tr {
 			display: grid;
 			grid-template-columns: minmax(0, 1fr) auto;
+			grid-template-areas: 'name balance' 'next recent' 'connection connection' 'link link';
 			gap: 6px 12px;
-			align-items: center;
 			padding: 12px 14px;
 			border-top: 1px solid var(--ln);
 		}
@@ -330,21 +330,41 @@
 			border: 0;
 			font-size: 14px;
 		}
-		td.none {
-			display: none;
+		.name {
+			grid-area: name;
 		}
-		.balance,
-		.recent {
+		.balance {
+			grid-area: balance;
+			font-size: 15px;
 			text-align: right;
 		}
+		.recent {
+			grid-area: recent;
+			text-align: right;
+			color: var(--mut);
+		}
+		/* Without the head of the table, "Unknown" alone does not say what is. */
+		.balance:has(.s)::before,
+		.recent:has(.s)::before,
+		.connection:has(.s)::before {
+			content: 'Balance: ';
+			font-size: 13px;
+			color: var(--mut);
+		}
+		.recent:has(.s)::before {
+			content: 'Use: ';
+		}
+		.connection:has(.s)::before {
+			content: 'Connection: ';
+		}
 		.next {
-			grid-column: 1;
+			grid-area: next;
 		}
 		.connection {
-			grid-column: 1;
+			grid-area: connection;
 		}
 		.link {
-			grid-column: 1 / -1;
+			grid-area: link;
 		}
 		.link .btn {
 			width: 100%;
