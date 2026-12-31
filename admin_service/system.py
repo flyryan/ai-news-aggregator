@@ -17,6 +17,7 @@ import logging
 import re
 import subprocess
 import threading
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -184,6 +185,7 @@ class System:
             if self._store.jobs(running=True, action=action) or self._active(action):
                 raise Refused(409, "This is already running.")
             inputs = {"site_version": self._site_version()} if action == "rebuild-web" else {}
+            inputs["pressed_at"] = datetime.now(timezone.utc).isoformat()
             job = self._store.start_job(principal, action, None, inputs)
             try:
                 self._runner.start(action, principal)
@@ -193,8 +195,13 @@ class System:
         return self._store.job(job)
 
     def output(self, job: dict[str, Any]) -> list[str]:
-        run = self._runner.run_since(ACTIONS[job["action"]].unit, job["started_at"])
-        return run.lines[-_OUTPUT_LINES:]
+        return self._run(job).lines[-_OUTPUT_LINES:]
+
+    def _run(self, job: dict[str, Any]) -> UnitRun:
+        """The run of a job. `started_at` has no fractions of a second, so an
+        earlier run in that second would pass for this one."""
+        return self._runner.run_since(ACTIONS[job["action"]].unit,
+                                      job["inputs"].get("pressed_at") or job["started_at"])
 
     def settle(self) -> None:
         """Record the end of every job that the journal says has ended."""
@@ -220,11 +227,10 @@ class System:
     def _ended(self, job: dict[str, Any]) -> UnitRun | None:
         """What the journal has about a job whose unit no longer runs. None while
         it runs, and while systemd does not answer."""
-        unit = ACTIONS[job["action"]].unit
-        state = self._runner.status(unit)
+        state = self._runner.status(ACTIONS[job["action"]].unit)
         if state.active_state == "unknown" or not state.finished:
             return None
-        return self._runner.run_since(unit, job["started_at"])
+        return self._run(job)
 
     def _why(self, job: dict[str, Any], run: UnitRun) -> str:
         lines = [_LOG_TIME.sub("", line) for line in run.lines]

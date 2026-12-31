@@ -205,10 +205,10 @@ class ActionRunner:
         nothing = UnitRun(None, "", [])
         if shutil.which("journalctl") is None:
             return nothing
-        began = int(datetime.fromisoformat(since).timestamp())
+        began = datetime.fromisoformat(since).timestamp()
         try:
             completed = subprocess.run(
-                ["journalctl", "-u", unit, f"--since=@{began}", "-n", str(_JOURNAL_ENTRIES),
+                ["journalctl", "-u", unit, f"--since=@{int(began)}", "-n", str(_JOURNAL_ENTRIES),
                  "--no-pager", "--output=json", "--output-fields=MESSAGE,MESSAGE_ID,"
                  "INVOCATION_ID,_SYSTEMD_INVOCATION_ID,UNIT_RESULT"],
                 capture_output=True, text=True, timeout=20, check=False,
@@ -220,6 +220,10 @@ class ActionRunner:
             try:
                 entry = json.loads(line)
             except ValueError:
+                continue
+            # In microseconds. --since only knows the second, in which an
+            # earlier run may have begun.
+            if int(entry.get("__REALTIME_TIMESTAMP") or began * 1e6) < began * 1e6:
                 continue
             entries.append((entry.get("INVOCATION_ID") or entry.get("_SYSTEMD_INVOCATION_ID"), entry))
 
