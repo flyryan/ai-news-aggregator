@@ -11,6 +11,7 @@
 	import { onMount, tick } from 'svelte';
 	import { page } from '$app/stores';
 	import { availableDates } from '$lib/stores/dateStore';
+	import still from '$lib/assets/year-in-review-still.webp?inline';
 	import {
 		FILM_URL,
 		MONTHS,
@@ -171,9 +172,12 @@
 
 {#snippet clips()}
 	<!-- Silent shots from the film, seen through the see-through screen of the TV
-	     in the picture on top. Decorative, so hidden from screen readers. -->
+	     in the picture on top. Decorative, so hidden from screen readers.
+	     The background is a small copy of the poster that comes with the page's
+	     code, so the screen is never blank while the poster and clip load. -->
 	<video
 		bind:this={video}
+		style:background-image="url({still})"
 		src="{ART}/clips.mp4"
 		poster="{ART}/clips.webp"
 		preload="none"
@@ -410,6 +414,7 @@
 		position: absolute;
 		object-fit: cover;
 		max-width: none;
+		background: center / cover no-repeat;
 	}
 
 	/* ---- The full banner ---- */
