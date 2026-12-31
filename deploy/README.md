@@ -93,6 +93,15 @@ A rollback does not change the panel's database or the other units. If the earli
 
 Before the first update of this kind, the service ran straight from `/opt/aatf-admin`. Those files (`admin_service/`, `scripts/` and `venv/` directly in that folder) stay as the version to go back to, and can be deleted after the second successful update.
 
+## Nightly sync
+
+`aatf-git-sync.timer` starts `aatf-git-sync.service` at 04:00 UTC, in case a deploy did not arrive. `setup_admin_service.sh` installs it with `install_sync_timer.sh`, which then removes the `git pull` of the same hour from the crontab of `ubuntu`. It removes only that exact line, and only once the timer is on. To look at it:
+
+```bash
+systemctl list-timers aatf-git-sync.timer
+journalctl -u aatf-git-sync -n 20 --no-pager -o cat
+```
+
 ## Hero drafts
 
 `aatf-hero-regen@<date>-NNN` makes a draft in `/var/lib/aatf-admin/heroes/<date>-NNN/`, and `aatf-publish-hero@<date>-NNN` publishes it as one signed commit. Both run as `ubuntu`. Drafts need the checkout's `venv` with the pipeline's requirements, and `OPENROUTER_API_KEY` in `hero.env`. The model is in `config/hero_image.yaml`.
